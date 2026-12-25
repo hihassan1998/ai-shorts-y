@@ -33,3 +33,16 @@ description: Build and run a local web UI on localhost:3000 that turns a topic i
 ## Pipeline details
 - Script: `ollama run qwen3:8b "Write a 5-scene script about: {topic}"`
 - Images: call sd-cli with the exact command already verified:
+sd-cli --diffusion-model models/flux1-schnell-Q4_0.gguf
+--vae models/ae.safetensors --clip_l models/clip_l.safetensors
+--t5xxl models/t5xxl_fp16.safetensors
+-p "<scene prompt>" -W 512 -H 512 --steps 4 -o outputs/scene_N.png
+text
+
+- Voice + assembly: `faceless video "<topic>"` (outputs to faceless-output/)
+- Final MP4: copy/rename to outputs/<slug>.mp4
+
+## Constraints
+- Never commit outputs/ or faceless-output/ to git
+- Run pipeline steps sequentially (unified memory)
+- Do not call OpenRouter or any cloud API
