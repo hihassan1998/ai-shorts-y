@@ -1,0 +1,8 @@
+output/
+*.mp4
+*.png
+*.jpg
+*.wav
+*.mp3
+.venv/
+__pycache__/
