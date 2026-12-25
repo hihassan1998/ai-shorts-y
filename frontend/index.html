@@ -152,6 +152,29 @@
       gap: 0.45rem;
     }
     .scene-item small { color: var(--muted); font-weight: 600; }
+    .hint {
+      margin: 0.2rem 0 0;
+      font-size: 0.8rem;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+    .tips-box {
+      margin-top: 1rem;
+      padding: 0.8rem 1rem;
+      border-radius: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      font-size: 0.84rem;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    .tips-box strong {
+      color: var(--text);
+    }
+    .tips-box ul {
+      margin: 0.35rem 0 0;
+      padding-left: 1.2rem;
+    }
     .outputs-list {
       display: flex;
       flex-wrap: wrap;
@@ -194,14 +217,28 @@
   <div class="container">
     <div class="card">
       <h1>Shorts Studio</h1>
-      <p class="sub">Topic + Context &rarr; Ollama (7 scenes) &rarr; sd-cli FLUX (576&times;1024) &rarr; edge-tts + captions &rarr; FFmpeg (Ken Burns + transitions)</p>
-      <div class="row">
+      <p class="sub">Topic + Context &rarr; Ollama (5 scenes) &rarr; sd-cli FLUX (512&times;896) &rarr; per-scene edge-tts + captions &rarr; FFmpeg (Ken Burns + transitions)</p>
+      <label class="field-label" for="topic">Topic</label>
+      <div class="row" style="margin-top:0;">
         <input id="topic" type="text" placeholder="Enter a topic, e.g. why the sky is blue" />
         <button id="generateBtn">Generate</button>
         <button id="stopBtn" class="danger" disabled>Stop Generation</button>
       </div>
+      <p class="hint">Write a clear question or curiosity hook in 4–10 words (e.g., <em>"why the sky is blue"</em> or <em>"what happens inside a black hole"</em>).</p>
+
       <label class="field-label" for="context">Channel / Style Context (optional — saved with project for edits &amp; regeneration)</label>
       <textarea id="context" placeholder="e.g. Fast-paced science explainer for curious viewers, vibrant cosmic colors, energetic tone"></textarea>
+      <p class="hint">Set tone, audience, pacing, and visual mood (e.g., <em>"dramatic documentary, moody neon lighting, beginner-friendly"</em>) to keep scenes cohesive.</p>
+
+      <div class="tips-box">
+        <strong>Quick Tips for Best Quality Videos</strong>
+        <ul>
+          <li><strong>Strong hook:</strong> Start with a surprising question or "why/how" topic so Scene 1 grabs attention fast.</li>
+          <li><strong>Visual prompts:</strong> Describe <em>subject + lighting + camera angle + mood</em> (e.g., <em>"close-up, golden hour, cinematic"</em>) — avoid asking for text or words inside images.</li>
+          <li><strong>Short narration:</strong> Keep each scene to 1 punchy sentence (~10–18 words) for tight pacing and clean captions.</li>
+          <li><strong>Iterate fast:</strong> After editing text, click <em>Rebuild Voiceover &amp; Video</em> (seconds). Only click <em>Regenerate Scene N Image</em> when a single visual needs fixing.</li>
+        </ul>
+      </div>
 
       <div id="progressWrap" class="progress-wrap">
         <div class="bar-bg"><div id="barFill" class="bar-fill"></div></div>
@@ -285,8 +322,10 @@
             <button type="button" class="secondary regen-one-btn" style="padding:0.3rem 0.65rem;font-size:0.8rem;">Regenerate Scene ${idx + 1} Image</button>
           </div>
           <textarea class="scene-narr">${scene.narration || ""}</textarea>
+          <p class="hint">1 short spoken sentence (10–18 words). Scene duration and captions sync automatically to this line.</p>
           <small>Scene ${idx + 1} — Image Prompt</small>
           <textarea class="scene-img">${scene.image_prompt || ""}</textarea>
+          <p class="hint">Describe subject, lighting, camera angle, and style for a 9:16 frame. Avoid text/letters in the image.</p>
         `;
         box.querySelector(".regen-one-btn").onclick = async () => {
           if (await saveEdits()) {
