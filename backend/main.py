@@ -43,9 +43,17 @@ status_state: dict[str, Any] = {
 }
 
 
+IMAGE_SIZES: dict[str, tuple[int, int]] = {
+    "fast": (448, 768),
+    "hd": (512, 896),
+}
+
+
 class GenerateRequest(BaseModel):
     topic: str
     context: str = ""
+    scene_count: int = 8
+    image_size: str = "fast"
 
 
 class SceneItem(BaseModel):
@@ -130,17 +138,109 @@ def _run_cancellable(cmd: list[str]) -> str:
                 current_proc = None
 
 
-def _generate_script_with_ollama(topic: str, context: str = "") -> list[dict[str, str]]:
-    _check_cancelled()
+def _clamp_scene_count(count: int) -> int:
+    return max(4, min(12, int(count)))
+
+
+def _resolve_image_size(image_size: str) -> tuple[str, int, int]:
+    key = image_size if image_size in IMAGE_SIZES else "fast"
+    w, h = IMAGE_SIZES[key]
+    return key, w, h
+
+
+def _scene_num(path: Path) -> int:
+    m = re.search(r"(\d+)", path.stem)
+    return int(m.group(1)) if m else 0
+
+
+def _default_youtube_metadata(
+    topic: str,
+    context: str,
+    scenes: list[dict[str, str]],
+) -> dict[str, Any]:
+    clean_topic = topic.strip().rstrip("?!.")
+    title_case = clean_topic.title()
+    summary = " ".join(s["narration"] for s in scenes[:2]).strip() or f"Discover the science and story behind {clean_topic}."
+    ctx_note = f" Style/Mood: {context.strip()}." if context.strip() else ""
+    keywords = [w.lower() for w in re.findall(r"[a-zA-Z0-9]+", clean_topic) if len(w) > 2]
+    tags_list = list(dict.fromkeys([*keywords, "shorts", "youtubeshorts", "facts", "science", "explained", "didyouknow", "viral"]))
+    hashtags = " ".join(f"#{t}" for t in tags_list[:5])
+    return {
+        "titles": [
+            f"{title_case}? #Shorts",
+            f"The Real Reason Behind {title_case} #Shorts",
+            f"You Didn't Know This About {title_case}! #Shorts",
+        ],
+        "description": f"{summary}\n\n{hashtags}",
+        "tags": ", ".join(tags_list[:12]),
+        "thumbnail_prompt": (
+            f"Create a high-contrast 9:16 vertical YouTube Shorts thumbnail about \"{clean_topic}\". "
+            f"Dramatic, eye-catching focal subject with vivid cinematic lighting and depth.{ctx_note} "
+            f"Place huge, ultra-bold stacked vertical title text reading \"{title_case.upper()}\" "
+            "in the upper-center with bright white and yellow letters, thick black outline, and subtle glow. "
+            "Clean composition, mobile-readable, no clutter, no watermarks."
+        ),
+    }
+
+
+def _normalize_youtube_metadata(
+    raw_yt: Any,
+    topic: str,
+    context: str,
+    scenes: list[dict[str, str]],
+) -> dict[str, Any]:
+    fallback = _default_youtube_metadata(topic, context, scenes)
+    if not isinstance(raw_yt, dict):
+        return fallback
+    titles = raw_yt.get("titles")
+    if isinstance(titles, list):
+        clean_titles = [str(t).strip() for t in titles if str(t).strip()][:3]
+    else:
+        clean_titles = []
+    if not clean_titles:
+        clean_titles = fallback["titles"]
+    description = str(raw_yt.get("description") or "").strip() or fallback["description"]
+    tags_val = raw_yt.get("tags")
+    if isinstance(tags_val, list):
+        tags = ", ".join(str(t).strip() for t in tags_val if str(t).strip())
+    else:
+        tags = str(tags_val or "").strip()
+    if not tags:
+        tags = fallback["tags"]
+    thumb = str(raw_yt.get("thumbnail_prompt") or "").strip() or fallback["thumbnail_prompt"]
+    return {
+        "titles": clean_titles,
+        "description": description,
+        "tags": tags,
+        "thumbnail_prompt": thumb,
+    }
+
+
+def _call_ollama_script(
+    topic: str,
+    context: str,
+    scene_count: int,
+    keep_alive: str | int,
+    extra_instruction: str = "",
+) -> dict[str, Any]:
     ctx_block = f"\nChannel / Style Context: {context.strip()}\n" if context.strip() else ""
+    extra_block = f"\n{extra_instruction}\n" if extra_instruction else ""
     prompt = (
-        f"Write a punchy 5-scene YouTube Short script about: {topic}\n"
-        f"{ctx_block}"
-        "Return ONLY valid JSON with a \"scenes\" array of exactly 5 objects. "
-        "Scene 1 must be a strong 1-sentence hook. Each object must have:\n"
-        "- \"narration\": 1 short, engaging spoken sentence (10-18 words).\n"
-        "- \"image_prompt\": a vivid vertical cinematic visual description "
-        "(subject, lighting, camera angle, atmosphere) with no text or words in the image."
+        f"Write a fast-paced {scene_count}-scene YouTube Short script and YouTube upload pack about: {topic}\n"
+        f"{ctx_block}{extra_block}"
+        f"Return ONLY valid JSON with two keys:\n"
+        f"1. \"scenes\": an array of EXACTLY {scene_count} objects (do NOT return fewer than {scene_count}). "
+        "Scene 1 must be a strong hook. Each object must have:\n"
+        "   - \"narration\": 1 short, punchy spoken sentence (8-14 words).\n"
+        "   - \"image_prompt\": a vivid vertical cinematic visual description "
+        "(subject, lighting, camera angle, atmosphere) with no text or words in the image.\n"
+        "2. \"youtube\": an object with:\n"
+        "   - \"titles\": array of 3 catchy YouTube Shorts titles (under 60 chars, include #Shorts).\n"
+        "   - \"description\": 2-3 short lines summarizing the video plus 4-6 relevant hashtags.\n"
+        "   - \"tags\": comma-separated string of 8-12 SEO tags.\n"
+        "   - \"thumbnail_prompt\": a short, ready-to-paste Gemini prompt to generate a vertical 9:16 "
+        "YouTube Shorts thumbnail tailored to this video's topic/style, explicitly asking for HUGE BOLD "
+        "STACKED VERTICAL title text of the video title with high contrast and no clutter."
     )
     payload = json.dumps(
         {
@@ -149,8 +249,8 @@ def _generate_script_with_ollama(topic: str, context: str = "") -> list[dict[str
             "format": "json",
             "stream": False,
             "think": False,
-            "keep_alive": 0,
-            "options": {"num_predict": 1200},
+            "keep_alive": keep_alive,
+            "options": {"num_predict": 2200},
         }
     ).encode("utf-8")
     req = urllib.request.Request(
@@ -165,38 +265,88 @@ def _generate_script_with_ollama(topic: str, context: str = "") -> list[dict[str
     _check_cancelled()
     raw = data.get("response", "").strip()
     raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
-
     match = re.search(r"\{.*\}", raw, flags=re.DOTALL)
     if match:
         try:
             parsed = json.loads(match.group(0))
-            scenes = parsed.get("scenes", [])
-            if isinstance(scenes, list) and len(scenes) >= 1:
-                normalized = []
-                for s in scenes[:5]:
-                    narr = str(s.get("narration", "")).strip()
-                    img_p = str(s.get("image_prompt", "")).strip()
-                    if narr:
-                        normalized.append(
-                            {
-                                "narration": narr,
-                                "image_prompt": img_p or f"Cinematic vertical scene about {topic}",
-                            }
-                        )
-                if normalized:
-                    return normalized
+            if isinstance(parsed, dict):
+                return parsed
         except json.JSONDecodeError:
             pass
-
-    return [
-        {
-            "narration": f"Here is the fascinating science behind {topic}.",
-            "image_prompt": f"Cinematic vertical visualization of {topic}, dramatic lighting",
-        }
-    ]
+    return {}
 
 
-def _generate_image(prompt: str, out_path: Path) -> None:
+def _generate_script_with_ollama(
+    topic: str,
+    context: str = "",
+    scene_count: int = 8,
+) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    _check_cancelled()
+    target = _clamp_scene_count(scene_count)
+
+    best_scenes: list[dict[str, str]] = []
+    best_yt: Any = None
+
+    for attempt in range(2):
+        _check_cancelled()
+        keep_alive: str | int = "1m" if attempt == 0 else 0
+        extra = ""
+        if attempt == 1:
+            extra = (
+                f"CRITICAL: Your previous attempt returned only {len(best_scenes)} scenes. "
+                f"You MUST include EXACTLY {target} items in the \"scenes\" array."
+            )
+        parsed = _call_ollama_script(topic, context, target, keep_alive=keep_alive, extra_instruction=extra)
+        raw_scenes = parsed.get("scenes", [])
+        normalized: list[dict[str, str]] = []
+        if isinstance(raw_scenes, list):
+            for s in raw_scenes[:target]:
+                if not isinstance(s, dict):
+                    continue
+                narr = str(s.get("narration", "")).strip()
+                img_p = str(s.get("image_prompt", "")).strip()
+                if narr:
+                    normalized.append(
+                        {
+                            "narration": narr,
+                            "image_prompt": img_p or f"Cinematic vertical scene about {topic}",
+                        }
+                    )
+        if len(normalized) >= len(best_scenes):
+            best_scenes = normalized
+            if parsed.get("youtube"):
+                best_yt = parsed.get("youtube")
+        if len(best_scenes) >= target:
+            break
+
+    # Explicitly unload Ollama after attempt 0 succeeded so unified memory is free for sd-cli
+    if len(best_scenes) >= target:
+        try:
+            unload_payload = json.dumps({"model": "qwen3:8b", "keep_alive": 0}).encode("utf-8")
+            unload_req = urllib.request.Request(
+                "http://127.0.0.1:11434/api/generate",
+                data=unload_payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(unload_req, timeout=15):
+                pass
+        except Exception:
+            pass
+
+    if not best_scenes:
+        best_scenes = [
+            {
+                "narration": f"Here is the fascinating science behind {topic}.",
+                "image_prompt": f"Cinematic vertical visualization of {topic}, dramatic lighting",
+            }
+        ]
+
+    youtube_meta = _normalize_youtube_metadata(best_yt, topic, context, best_scenes)
+    return best_scenes, youtube_meta
+
+
+def _generate_image(prompt: str, out_path: Path, width: int = 448, height: int = 768) -> None:
     cmd = [
         str(SD_CLI),
         "--diffusion-model",
@@ -210,9 +360,9 @@ def _generate_image(prompt: str, out_path: Path) -> None:
         "-p",
         prompt,
         "-W",
-        "512",
+        str(width),
         "-H",
-        "896",
+        str(height),
         "--steps",
         "4",
         "--cfg-scale",
@@ -322,6 +472,9 @@ def _generate_per_scene_audio(
     all_words: list[dict[str, Any]] = []
     offset = 0.0
 
+    for old_mp3 in out_dir.glob("scene_*.mp3"):
+        old_mp3.unlink(missing_ok=True)
+
     for idx, scene in enumerate(scenes, start=1):
         _check_cancelled()
         mp3_path = out_dir / f"scene_{idx}.mp3"
@@ -376,7 +529,7 @@ def _assemble_video(
     output_video: Path,
 ) -> None:
     n = len(image_paths)
-    fade_dur = 0.30 if n > 1 else 0.0
+    fade_dur = 0.25 if n > 1 else 0.0
     fps = 30
 
     inputs: list[str] = []
@@ -454,12 +607,23 @@ def _assemble_video(
     _run_cancellable(cmd)
 
 
-def _save_project_files(out_dir: Path, topic: str, context: str, scenes: list[dict[str, str]]) -> str:
+def _save_project_files(
+    out_dir: Path,
+    topic: str,
+    context: str,
+    scenes: list[dict[str, str]],
+    youtube: dict[str, Any] | None = None,
+    settings: dict[str, Any] | None = None,
+) -> str:
     script_text = "\n\n".join(s["narration"] for s in scenes)
     (out_dir / "topic.txt").write_text(topic, encoding="utf-8")
     (out_dir / "context.txt").write_text(context, encoding="utf-8")
     (out_dir / "scenes.json").write_text(json.dumps(scenes, indent=2), encoding="utf-8")
     (out_dir / "script.txt").write_text(script_text, encoding="utf-8")
+    if youtube is not None:
+        (out_dir / "youtube.json").write_text(json.dumps(youtube, indent=2), encoding="utf-8")
+    if settings is not None:
+        (out_dir / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
     return script_text
 
 
@@ -476,7 +640,24 @@ def _load_project(slug: str) -> dict[str, Any]:
             scenes = json.loads((out_dir / "scenes.json").read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             scenes = []
-    imgs = sorted(f"/outputs/{slug}/{p.name}" for p in out_dir.glob("scene_*.png"))
+    youtube: dict[str, Any] | None = None
+    if (out_dir / "youtube.json").exists():
+        try:
+            youtube = json.loads((out_dir / "youtube.json").read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            youtube = None
+    if youtube is None:
+        youtube = _default_youtube_metadata(topic, context, scenes)
+    settings: dict[str, Any] = {"scene_count": len(scenes) or 8, "image_size": "fast"}
+    if (out_dir / "settings.json").exists():
+        try:
+            loaded_settings = json.loads((out_dir / "settings.json").read_text(encoding="utf-8"))
+            if isinstance(loaded_settings, dict):
+                settings.update(loaded_settings)
+        except json.JSONDecodeError:
+            pass
+    img_files = sorted(out_dir.glob("scene_*.png"), key=_scene_num)
+    imgs = [f"/outputs/{slug}/{p.name}" for p in img_files]
     video_path = f"/outputs/{slug}/video.mp4" if (out_dir / "video.mp4").exists() else None
     return {
         "slug": slug,
@@ -486,6 +667,8 @@ def _load_project(slug: str) -> dict[str, Any]:
         "script": script,
         "images": imgs,
         "video_path": video_path,
+        "youtube": youtube,
+        "settings": settings,
     }
 
 
@@ -496,22 +679,36 @@ def _execute_pipeline(
     run_script: bool,
     run_images: bool,
     single_scene_idx: int | None = None,
+    scene_count: int = 8,
+    image_size: str = "fast",
 ) -> dict[str, Any]:
     cancel_event.clear()
     out_dir = OUTPUTS_DIR / slug
     out_dir.mkdir(parents=True, exist_ok=True)
+    size_key, img_w, img_h = _resolve_image_size(image_size)
+    target_scenes = _clamp_scene_count(scene_count)
 
     try:
         if run_script:
-            _set_status("running", "Generating 5-scene script with Ollama (qwen3:8b)...", 10, topic=topic, slug=slug)
-            scenes = _generate_script_with_ollama(topic, context)
-            script_text = _save_project_files(out_dir, topic, context, scenes)
+            _set_status(
+                "running",
+                f"Generating {target_scenes}-scene script & YouTube pack with Ollama (qwen3:8b)...",
+                10,
+                topic=topic,
+                slug=slug,
+            )
+            scenes, youtube_meta = _generate_script_with_ollama(topic, context, target_scenes)
+            settings = {"scene_count": len(scenes), "image_size": size_key}
+            script_text = _save_project_files(out_dir, topic, context, scenes, youtube=youtube_meta, settings=settings)
         else:
             proj = _load_project(slug)
             scenes = proj["scenes"]
             if not scenes:
                 raise ValueError("No scenes found to regenerate from")
-            script_text = _save_project_files(out_dir, topic, context, scenes)
+            youtube_meta = proj["youtube"]
+            settings = proj["settings"]
+            size_key, img_w, img_h = _resolve_image_size(settings.get("image_size", size_key))
+            script_text = _save_project_files(out_dir, topic, context, scenes, youtube=youtube_meta, settings=settings)
 
         image_paths: list[Path] = []
         image_urls: list[str] = []
@@ -522,13 +719,18 @@ def _execute_pipeline(
                 raise ValueError(f"Scene index {single_scene_idx} out of range 1..{total}")
             _set_status(
                 "running",
-                f"Regenerating scene {single_scene_idx}/{total} image...",
+                f"Regenerating scene {single_scene_idx}/{total} image ({img_w}x{img_h})...",
                 35,
                 topic=topic,
                 slug=slug,
                 script=script_text,
             )
-            _generate_image(scenes[single_scene_idx - 1]["image_prompt"], out_dir / f"scene_{single_scene_idx}.png")
+            _generate_image(
+                scenes[single_scene_idx - 1]["image_prompt"],
+                out_dir / f"scene_{single_scene_idx}.png",
+                width=img_w,
+                height=img_h,
+            )
             for i in range(1, total + 1):
                 p = out_dir / f"scene_{i}.png"
                 if p.exists():
@@ -542,7 +744,7 @@ def _execute_pipeline(
                 pct = 15 + int((i - 1) / total * 55)
                 _set_status(
                     "running",
-                    f"Generating image {i}/{total} (512x896) with sd-cli FLUX...",
+                    f"Generating image {i}/{total} ({img_w}x{img_h}) with sd-cli FLUX...",
                     pct,
                     topic=topic,
                     slug=slug,
@@ -550,7 +752,7 @@ def _execute_pipeline(
                     images=list(image_urls),
                 )
                 img_path = out_dir / f"scene_{i}.png"
-                _generate_image(scene["image_prompt"], img_path)
+                _generate_image(scene["image_prompt"], img_path, width=img_w, height=img_h)
                 image_paths.append(img_path)
                 image_urls.append(f"/outputs/{slug}/scene_{i}.png")
         else:
@@ -606,6 +808,8 @@ def _execute_pipeline(
             "video_path": video_url,
             "script": script_text,
             "images": image_urls,
+            "youtube": youtube_meta,
+            "settings": settings,
         }
     except GenerationCancelled:
         _set_status("stopped", "Stopped by user", 0, topic=topic, slug=slug)
@@ -692,9 +896,18 @@ async def regenerate_project(slug: str, req: RegenerateRequest) -> dict[str, Any
     mode = req.mode
     run_script = mode == "full"
     run_images = mode in ("images_and_video", "full")
+    s = proj.get("settings") or {}
     try:
         return await asyncio.to_thread(
-            _execute_pipeline, slug, proj["topic"], proj["context"], run_script, run_images
+            _execute_pipeline,
+            slug,
+            proj["topic"],
+            proj["context"],
+            run_script,
+            run_images,
+            None,
+            s.get("scene_count", len(proj["scenes"]) or 8),
+            s.get("image_size", "fast"),
         )
     except GenerationCancelled:
         raise HTTPException(status_code=499, detail="Generation stopped by user")
@@ -711,7 +924,17 @@ async def generate_short(req: GenerateRequest) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail="A generation job is already running")
     slug = _slugify(topic)
     try:
-        return await asyncio.to_thread(_execute_pipeline, slug, topic, req.context, True, True)
+        return await asyncio.to_thread(
+            _execute_pipeline,
+            slug,
+            topic,
+            req.context,
+            True,
+            True,
+            None,
+            req.scene_count,
+            req.image_size,
+        )
     except GenerationCancelled:
         raise HTTPException(status_code=499, detail="Generation stopped by user")
     except Exception as exc:

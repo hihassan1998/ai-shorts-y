@@ -47,7 +47,7 @@
       margin-top: 1rem;
       flex-wrap: wrap;
     }
-    input[type="text"], textarea {
+    input[type="text"], textarea, select {
       width: 100%;
       padding: 0.7rem 0.9rem;
       border-radius: 8px;
@@ -56,6 +56,45 @@
       color: var(--text);
       font-size: 0.95rem;
       font-family: inherit;
+    }
+    .options-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(180px, 1fr));
+      gap: 0.75rem;
+      margin-top: 0.75rem;
+    }
+    @media (max-width: 600px) {
+      .options-grid { grid-template-columns: 1fr; }
+    }
+    .yt-grid {
+      display: grid;
+      gap: 0.85rem;
+      margin-top: 0.75rem;
+    }
+    .yt-field {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem;
+    }
+    .yt-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 0.45rem;
+      gap: 0.5rem;
+    }
+    .yt-head small {
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .copy-btn {
+      padding: 0.3rem 0.65rem;
+      font-size: 0.8rem;
+    }
+    .yt-field textarea {
+      min-height: 58px;
+      font-size: 0.88rem;
     }
     .row input[type="text"] { flex: 1; min-width: 240px; }
     textarea { resize: vertical; min-height: 64px; }
@@ -217,7 +256,7 @@
   <div class="container">
     <div class="card">
       <h1>Shorts Studio</h1>
-      <p class="sub">Topic + Context &rarr; Ollama (5 scenes) &rarr; sd-cli FLUX (512&times;896) &rarr; per-scene edge-tts + captions &rarr; FFmpeg (Ken Burns + transitions)</p>
+      <p class="sub">Topic + Context &rarr; Ollama (5–10 scenes) &rarr; sd-cli FLUX (448&times;768 Fast / 512&times;896 HD) &rarr; per-scene edge-tts + captions &rarr; FFmpeg (Ken Burns + transitions)</p>
       <label class="field-label" for="topic">Topic</label>
       <div class="row" style="margin-top:0;">
         <input id="topic" type="text" placeholder="Enter a topic, e.g. why the sky is blue" />
@@ -229,6 +268,26 @@
       <label class="field-label" for="context">Channel / Style Context (optional — saved with project for edits &amp; regeneration)</label>
       <textarea id="context" placeholder="e.g. Fast-paced science explainer for curious viewers, vibrant cosmic colors, energetic tone"></textarea>
       <p class="hint">Set tone, audience, pacing, and visual mood (e.g., <em>"dramatic documentary, moody neon lighting, beginner-friendly"</em>) to keep scenes cohesive.</p>
+
+      <div class="options-grid">
+        <div>
+          <label class="field-label" for="sceneCount" style="margin-top:0;">Scenes / Images</label>
+          <select id="sceneCount">
+            <option value="5">5 scenes (quickest)</option>
+            <option value="8" selected>8 scenes (Default — Shorts pacing)</option>
+            <option value="10">10 scenes (most visual variety)</option>
+          </select>
+          <p class="hint">More scenes = faster visual cuts (~2.5–3.5s per image).</p>
+        </div>
+        <div>
+          <label class="field-label" for="imageSize" style="margin-top:0;">Image Mode</label>
+          <select id="imageSize">
+            <option value="fast" selected>Fast (448&times;768 — quicker)</option>
+            <option value="hd">HD (512&times;896 — sharper)</option>
+          </select>
+          <p class="hint">Fast mode speeds up 8–10 scene runs; both upscale to 1080&times;1920.</p>
+        </div>
+      </div>
 
       <div class="tips-box">
         <strong>Quick Tips for Best Quality Videos</strong>
@@ -265,6 +324,41 @@
       </div>
     </div>
 
+    <div id="youtubeCard" class="card" style="display:none;">
+      <h2>YouTube Upload Pack &amp; Gemini Thumbnail Prompt</h2>
+      <p class="sub">Ready-to-copy metadata for YouTube Studio plus a tailored Gemini prompt for a bold vertical thumbnail.</p>
+      <div class="yt-grid">
+        <div class="yt-field">
+          <div class="yt-head">
+            <small>Video Titles (pick one)</small>
+            <button type="button" class="secondary copy-btn" data-copy="ytTitles">Copy</button>
+          </div>
+          <textarea id="ytTitles" readonly></textarea>
+        </div>
+        <div class="yt-field">
+          <div class="yt-head">
+            <small>Description &amp; Hashtags</small>
+            <button type="button" class="secondary copy-btn" data-copy="ytDesc">Copy</button>
+          </div>
+          <textarea id="ytDesc" readonly></textarea>
+        </div>
+        <div class="yt-field">
+          <div class="yt-head">
+            <small>Tags (comma-separated)</small>
+            <button type="button" class="secondary copy-btn" data-copy="ytTags">Copy</button>
+          </div>
+          <textarea id="ytTags" readonly></textarea>
+        </div>
+        <div class="yt-field">
+          <div class="yt-head">
+            <small>Gemini Thumbnail Prompt (9:16 with Bold Vertical Title)</small>
+            <button type="button" class="secondary copy-btn" data-copy="ytThumb">Copy</button>
+          </div>
+          <textarea id="ytThumb" style="min-height:84px;" readonly></textarea>
+        </div>
+      </div>
+    </div>
+
     <div class="card">
       <strong>Projects</strong>
       <div id="outputsList" class="outputs-list"></div>
@@ -284,12 +378,19 @@
   <script>
     const topicInput = document.getElementById("topic");
     const contextInput = document.getElementById("context");
+    const sceneCountSelect = document.getElementById("sceneCount");
+    const imageSizeSelect = document.getElementById("imageSize");
     const generateBtn = document.getElementById("generateBtn");
     const stopBtn = document.getElementById("stopBtn");
     const progressWrap = document.getElementById("progressWrap");
     const barFill = document.getElementById("barFill");
     const statusText = document.getElementById("statusText");
     const resultCard = document.getElementById("resultCard");
+    const youtubeCard = document.getElementById("youtubeCard");
+    const ytTitles = document.getElementById("ytTitles");
+    const ytDesc = document.getElementById("ytDesc");
+    const ytTags = document.getElementById("ytTags");
+    const ytThumb = document.getElementById("ytThumb");
     const videoPlayer = document.getElementById("videoPlayer");
     const thumbs = document.getElementById("thumbs");
     const sceneList = document.getElementById("sceneList");
@@ -350,6 +451,14 @@
       currentSlug = data.slug || "";
       if (data.topic) topicInput.value = data.topic;
       if (typeof data.context === "string") contextInput.value = data.context;
+      if (data.settings) {
+        if (data.settings.scene_count && sceneCountSelect.querySelector(`option[value="${data.settings.scene_count}"]`)) {
+          sceneCountSelect.value = String(data.settings.scene_count);
+        }
+        if (data.settings.image_size && imageSizeSelect.querySelector(`option[value="${data.settings.image_size}"]`)) {
+          imageSizeSelect.value = data.settings.image_size;
+        }
+      }
       resultCard.style.display = "block";
       if (data.video_path) {
         videoPlayer.src = data.video_path + "?t=" + Date.now();
@@ -361,7 +470,33 @@
         thumbs.appendChild(img);
       });
       renderScenes(data.scenes || []);
+
+      if (data.youtube) {
+        youtubeCard.style.display = "block";
+        ytTitles.value = (data.youtube.titles || []).join("\n");
+        ytDesc.value = data.youtube.description || "";
+        ytTags.value = data.youtube.tags || "";
+        ytThumb.value = data.youtube.thumbnail_prompt || "";
+      } else {
+        youtubeCard.style.display = "none";
+      }
     }
+
+    document.querySelectorAll(".copy-btn").forEach((btn) => {
+      btn.onclick = async () => {
+        const target = document.getElementById(btn.dataset.copy);
+        if (!target) return;
+        try {
+          await navigator.clipboard.writeText(target.value);
+          const orig = btn.textContent;
+          btn.textContent = "Copied!";
+          setTimeout(() => { btn.textContent = orig; }, 1400);
+        } catch (_) {
+          target.select();
+          document.execCommand("copy");
+        }
+      };
+    });
 
     async function loadOutputs() {
       const res = await fetch("/outputs");
@@ -425,6 +560,8 @@
       runRequest("/generate", "POST", {
         topic,
         context: contextInput.value.trim(),
+        scene_count: Number(sceneCountSelect.value),
+        image_size: imageSizeSelect.value,
       });
     };
 

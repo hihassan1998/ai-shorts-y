@@ -9,13 +9,14 @@ Local vertical (9:16) YouTube Shorts Studio powered by **Ollama**, **stable-diff
 ### Shorts Studio Pipeline (`backend/main.py` + `frontend/index.html`)
 
 ```text
-Topic + Optional Context
+Topic + Optional Context + Scene Count (5 / 8 / 10) + Image Mode (Fast / HD)
   │
   ▼
-1. Ollama (qwen3:8b)         ──► 5-scene JSON script (narration + image_prompt)
+1. Ollama (qwen3:8b)         ──► N-scene JSON script + YouTube upload pack
+  │                              (titles, description, tags, Gemini thumbnail prompt)
   │                              unloads model immediately (keep_alive: 0)
   ▼
-2. sd-cli (FLUX.1-schnell)   ──► Vertical 512×896 PNGs (4 steps, Euler)
+2. sd-cli (FLUX.1-schnell)   ──► Vertical PNGs (448×768 Fast or 512×896 HD, 4 steps)
   │                              generated sequentially to protect unified memory
   ▼
 3. edge-tts (per-scene)      ──► scene_1..N.mp3 + WordBoundary timings
@@ -88,7 +89,7 @@ Open [http://127.0.0.1:3000](http://127.0.0.1:3000) in your browser.
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/` | Serves `frontend/index.html`. |
-| `POST` | `/generate` | Accepts `{"topic", "context"}`, runs the full pipeline, and returns project + `video_path`. |
+| `POST` | `/generate` | Accepts `{"topic", "context", "scene_count", "image_size"}`, runs the full pipeline, and returns project + `video_path` + `youtube` pack. |
 | `POST` | `/stop` | Cancels the active generation and terminates any running subprocess (`sd-cli` / `ffmpeg`). |
 | `GET` | `/status` | Returns live job progress (`state`, `step`, `progress`, `topic`, `slug`, `video_path`, `images`). |
 | `GET` | `/outputs` | Lists all projects found in `outputs/`. |
