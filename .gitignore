@@ -1,5 +1,6 @@
 # Generic outputs
 output/
+outputs/
 *.mp4
 *.png
 *.jpg

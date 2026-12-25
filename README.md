@@ -1,20 +1,21 @@
 # ai-shorts-y
 
-Local vertical YouTube Shorts generation pipeline using `faceless-content-cli` and Ollama.
+Local vertical YouTube Shorts generation pipeline and Web UI using Ollama (`qwen3:8b`), `sd-cli` (FLUX.1-schnell), `edge-tts`, and `ffmpeg`.
 
 ## Structure
 
-- `.agents/skills/shorts-video-pipeline/SKILL.md` — Skill instructions for generating vertical Shorts with `faceless-content-cli` and Ollama (`qwen3:8b`).
-- `.agents/skills/shorts-web-ui/SKILL.md` — Skill instructions for the Shorts web UI.
-- `.gitignore` — Excludes generated outputs (`faceless-output/`, `output/`, media files) and local Python environments (`.venv/`, `__pycache__/`).
+- `backend/main.py` — FastAPI backend serving the Web UI and running the sequential pipeline (`POST /generate`, `GET /status`, `GET /outputs`).
+- `frontend/index.html` — Static Web UI with topic input, live progress polling, script & scene image preview, and 9:16 video player.
+- `.agents/skills/shorts-video-pipeline/SKILL.md` — CLI skill instructions (`faceless-content-cli`).
+- `.agents/skills/shorts-web-ui/SKILL.md` — Web UI skill instructions.
+- `.gitignore` — Excludes `outputs/`, `faceless-output/`, `output/`, media files, and `.venv/`.
 
-## Usage
+## Running the Web UI
 
-From the `ai-shorts` workspace:
+From the `ai-shorts-y` directory (using the parent workspace `.venv`):
 
 ```bash
-source .venv/bin/activate
-faceless video "<topic>"
+../.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 3000
 ```
 
-Generated videos are saved to `faceless-output/<slug>/video.mp4` (excluded from git).
+Then open [http://localhost:3000](http://localhost:3000). Generated files are saved to `outputs/<slug>/` (excluded from git).
