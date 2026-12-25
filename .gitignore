@@ -1,8 +1,20 @@
+# Generic outputs
 output/
 *.mp4
 *.png
 *.jpg
 *.wav
 *.mp3
+
+# Python and envs
 .venv/
 __pycache__/
+
+# Faceless outputs
+faceless-output/
+*.mp4
+*.png
+*.jpg
+*.wav
+*.mp3
+
