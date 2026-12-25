@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Shorts Web UI</title>
+  <title>Shorts Studio — Local YouTube Shorts Generator</title>
   <style>
     :root {
       color-scheme: dark;
@@ -14,6 +14,9 @@
       --muted: #8b949e;
       --accent: #3b82f6;
       --accent-hover: #2563eb;
+      --danger: #dc2626;
+      --danger-hover: #b91c1c;
+      --secondary: #21262d;
     }
     * { box-sizing: border-box; }
     body {
@@ -24,7 +27,7 @@
       padding: 2rem 1rem;
     }
     .container {
-      max-width: 900px;
+      max-width: 1020px;
       margin: 0 auto;
       display: grid;
       gap: 1.5rem;
@@ -35,34 +38,54 @@
       border-radius: 12px;
       padding: 1.25rem;
     }
-    h1 { margin: 0 0 0.5rem; font-size: 1.5rem; }
-    p.sub { margin: 0; color: var(--muted); font-size: 0.95rem; }
+    h1 { margin: 0 0 0.4rem; font-size: 1.5rem; }
+    h2 { margin: 0 0 0.75rem; font-size: 1.1rem; }
+    p.sub { margin: 0; color: var(--muted); font-size: 0.92rem; }
     .row {
       display: flex;
       gap: 0.75rem;
       margin-top: 1rem;
+      flex-wrap: wrap;
     }
-    input[type="text"] {
-      flex: 1;
-      padding: 0.75rem 1rem;
+    input[type="text"], textarea {
+      width: 100%;
+      padding: 0.7rem 0.9rem;
       border-radius: 8px;
       border: 1px solid var(--border);
       background: var(--bg);
       color: var(--text);
-      font-size: 1rem;
+      font-size: 0.95rem;
+      font-family: inherit;
+    }
+    .row input[type="text"] { flex: 1; min-width: 240px; }
+    textarea { resize: vertical; min-height: 64px; }
+    label.field-label {
+      display: block;
+      margin-top: 0.9rem;
+      margin-bottom: 0.35rem;
+      font-size: 0.85rem;
+      color: var(--muted);
     }
     button {
-      padding: 0.75rem 1.25rem;
+      padding: 0.7rem 1.15rem;
       border-radius: 8px;
-      border: none;
+      border: 1px solid transparent;
       background: var(--accent);
       color: #fff;
       font-weight: 600;
-      font-size: 1rem;
+      font-size: 0.95rem;
       cursor: pointer;
     }
     button:hover:not(:disabled) { background: var(--accent-hover); }
-    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.danger { background: var(--danger); }
+    button.danger:hover:not(:disabled) { background: var(--danger-hover); }
+    button.secondary {
+      background: var(--secondary);
+      border-color: var(--border);
+      color: var(--text);
+    }
+    button.secondary:hover:not(:disabled) { border-color: var(--accent); }
     .progress-wrap {
       margin-top: 1rem;
       display: none;
@@ -88,11 +111,11 @@
     }
     .result-grid {
       display: grid;
-      grid-template-columns: 280px 1fr;
+      grid-template-columns: 300px 1fr;
       gap: 1.25rem;
       align-items: start;
     }
-    @media (max-width: 720px) {
+    @media (max-width: 780px) {
       .result-grid { grid-template-columns: 1fr; }
     }
     video {
@@ -102,20 +125,11 @@
       background: #000;
       border: 1px solid var(--border);
     }
-    pre {
-      white-space: pre-wrap;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 0.75rem;
-      font-size: 0.9rem;
-      line-height: 1.45;
-      margin: 0.5rem 0 1rem;
-    }
     .thumbs {
       display: grid;
-      grid-template-columns: repeat(5, 1fr);
+      grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
       gap: 0.5rem;
+      margin-top: 0.5rem;
     }
     .thumbs img {
       width: 100%;
@@ -124,6 +138,20 @@
       border-radius: 6px;
       border: 1px solid var(--border);
     }
+    .scene-list {
+      display: grid;
+      gap: 0.75rem;
+      margin-top: 0.75rem;
+    }
+    .scene-item {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem;
+      display: grid;
+      gap: 0.45rem;
+    }
+    .scene-item small { color: var(--muted); font-weight: 600; }
     .outputs-list {
       display: flex;
       flex-wrap: wrap;
@@ -140,65 +168,160 @@
       cursor: pointer;
     }
     .chip:hover { border-color: var(--accent); }
+    footer.site-footer {
+      border-top: 1px solid var(--border);
+      padding-top: 1rem;
+      margin-top: 0.25rem;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.85rem;
+      line-height: 1.6;
+    }
+    footer.site-footer a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    footer.site-footer a:hover {
+      text-decoration: underline;
+    }
+    footer.site-footer .sep {
+      margin: 0 0.5rem;
+      color: var(--border);
+    }
   </style>
 </head>
 <body>
   <div class="container">
     <div class="card">
-      <h1>Shorts Web UI</h1>
-      <p class="sub">Topic &rarr; Ollama (qwen3:8b) &rarr; sd-cli FLUX &rarr; edge-tts &rarr; ffmpeg 9:16 MP4</p>
+      <h1>Shorts Studio</h1>
+      <p class="sub">Topic + Context &rarr; Ollama (7 scenes) &rarr; sd-cli FLUX (576&times;1024) &rarr; edge-tts + captions &rarr; FFmpeg (Ken Burns + transitions)</p>
       <div class="row">
         <input id="topic" type="text" placeholder="Enter a topic, e.g. why the sky is blue" />
         <button id="generateBtn">Generate</button>
+        <button id="stopBtn" class="danger" disabled>Stop Generation</button>
       </div>
+      <label class="field-label" for="context">Channel / Style Context (optional — saved with project for edits &amp; regeneration)</label>
+      <textarea id="context" placeholder="e.g. Fast-paced science explainer for curious viewers, vibrant cosmic colors, energetic tone"></textarea>
+
       <div id="progressWrap" class="progress-wrap">
         <div class="bar-bg"><div id="barFill" class="bar-fill"></div></div>
-        <div id="statusText" class="status-text">Starting...</div>
+        <div id="statusText" class="status-text">Idle</div>
       </div>
     </div>
 
     <div id="resultCard" class="card" style="display:none;">
       <div class="result-grid">
-        <video id="videoPlayer" controls playsinline></video>
         <div>
-          <strong>Script</strong>
-          <pre id="scriptBox"></pre>
-          <strong>Scene Images</strong>
-          <div id="thumbs" class="thumbs" style="margin-top:0.5rem;"></div>
+          <video id="videoPlayer" controls playsinline></video>
+          <div id="thumbs" class="thumbs"></div>
+        </div>
+        <div>
+          <h2>Script &amp; Scene Editor</h2>
+          <p class="sub">Edit narration or image prompts below, save your changes, and regenerate video or images.</p>
+          <div id="sceneList" class="scene-list"></div>
+          <div class="row">
+            <button id="saveEditsBtn" class="secondary">Save Script &amp; Context</button>
+            <button id="regenVideoBtn">Rebuild Voiceover &amp; Video</button>
+            <button id="regenImagesBtn" class="secondary">Regenerate Images &amp; Video</button>
+          </div>
         </div>
       </div>
     </div>
 
     <div class="card">
-      <strong>Previous Outputs</strong>
+      <strong>Projects</strong>
       <div id="outputsList" class="outputs-list"></div>
     </div>
+
+    <footer class="site-footer">
+      <div>This is a demo project under <strong>Another AI</strong>.</div>
+      <div>
+        <a href="https://anotheraiplatform.com" target="_blank" rel="noopener noreferrer">anotheraiplatform.com</a>
+        <span class="sep">|</span>
+        <!-- Replace with your exact LinkedIn company page URL if different -->
+        <a href="https://www.linkedin.com/company/anotherai/" target="_blank" rel="noopener noreferrer">Another AI on LinkedIn</a>
+      </div>
+    </footer>
   </div>
 
   <script>
     const topicInput = document.getElementById("topic");
+    const contextInput = document.getElementById("context");
     const generateBtn = document.getElementById("generateBtn");
+    const stopBtn = document.getElementById("stopBtn");
     const progressWrap = document.getElementById("progressWrap");
     const barFill = document.getElementById("barFill");
     const statusText = document.getElementById("statusText");
     const resultCard = document.getElementById("resultCard");
     const videoPlayer = document.getElementById("videoPlayer");
-    const scriptBox = document.getElementById("scriptBox");
     const thumbs = document.getElementById("thumbs");
+    const sceneList = document.getElementById("sceneList");
+    const saveEditsBtn = document.getElementById("saveEditsBtn");
+    const regenVideoBtn = document.getElementById("regenVideoBtn");
+    const regenImagesBtn = document.getElementById("regenImagesBtn");
     const outputsList = document.getElementById("outputsList");
 
     let pollTimer = null;
+    let activeAbort = null;
+    let currentSlug = "";
 
-    function showResult(data) {
+    function setBusy(busy) {
+      generateBtn.disabled = busy;
+      saveEditsBtn.disabled = busy;
+      regenVideoBtn.disabled = busy;
+      regenImagesBtn.disabled = busy;
+      sceneList.querySelectorAll(".regen-one-btn").forEach((b) => { b.disabled = busy; });
+      stopBtn.disabled = !busy;
+    }
+
+    function renderScenes(scenes) {
+      sceneList.innerHTML = "";
+      (scenes || []).forEach((scene, idx) => {
+        const box = document.createElement("div");
+        box.className = "scene-item";
+        box.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <small>Scene ${idx + 1} — Narration</small>
+            <button type="button" class="secondary regen-one-btn" style="padding:0.3rem 0.65rem;font-size:0.8rem;">Regenerate Scene ${idx + 1} Image</button>
+          </div>
+          <textarea class="scene-narr">${scene.narration || ""}</textarea>
+          <small>Scene ${idx + 1} — Image Prompt</small>
+          <textarea class="scene-img">${scene.image_prompt || ""}</textarea>
+        `;
+        box.querySelector(".regen-one-btn").onclick = async () => {
+          if (await saveEdits()) {
+            await runRequest(`/outputs/${currentSlug}/scenes/${idx + 1}/regenerate`, "POST", {});
+          }
+        };
+        sceneList.appendChild(box);
+      });
+    }
+
+    function collectScenes() {
+      const items = [];
+      sceneList.querySelectorAll(".scene-item").forEach((box) => {
+        const narration = box.querySelector(".scene-narr").value.trim();
+        const image_prompt = box.querySelector(".scene-img").value.trim();
+        if (narration) items.push({ narration, image_prompt });
+      });
+      return items;
+    }
+
+    function showProject(data) {
+      currentSlug = data.slug || "";
+      if (data.topic) topicInput.value = data.topic;
+      if (typeof data.context === "string") contextInput.value = data.context;
       resultCard.style.display = "block";
-      videoPlayer.src = data.video_path + "?t=" + Date.now();
-      scriptBox.textContent = data.script || "";
+      if (data.video_path) {
+        videoPlayer.src = data.video_path + "?t=" + Date.now();
+      }
       thumbs.innerHTML = "";
       (data.images || []).forEach((src) => {
         const img = document.createElement("img");
         img.src = src + "?t=" + Date.now();
         thumbs.appendChild(img);
       });
+      renderScenes(data.scenes || []);
     }
 
     async function loadOutputs() {
@@ -209,7 +332,7 @@
         const btn = document.createElement("button");
         btn.className = "chip";
         btn.textContent = item.slug;
-        btn.onclick = () => showResult(item);
+        btn.onclick = () => showProject(item);
         outputsList.appendChild(btn);
       });
     }
@@ -223,32 +346,91 @@
       } catch (_) {}
     }
 
-    generateBtn.onclick = async () => {
-      const topic = topicInput.value.trim();
-      if (!topic) return;
-      generateBtn.disabled = true;
+    async function runRequest(url, method, bodyObj) {
+      setBusy(true);
       progressWrap.classList.add("active");
       barFill.style.width = "5%";
-      statusText.textContent = "Submitting...";
+      statusText.textContent = "Starting...";
+      activeAbort = new AbortController();
       pollTimer = setInterval(pollStatus, 1500);
 
       try {
-        const res = await fetch("/generate", {
-          method: "POST",
+        const res = await fetch(url, {
+          method,
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ topic }),
+          body: JSON.stringify(bodyObj),
+          signal: activeAbort.signal,
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Generation failed");
+        if (!res.ok) throw new Error(data.detail || "Request failed");
         barFill.style.width = "100%";
         statusText.textContent = "Complete";
-        showResult(data);
+        showProject(data);
         await loadOutputs();
       } catch (err) {
-        statusText.textContent = "Error: " + err.message;
+        if (err.name === "AbortError") {
+          statusText.textContent = "Stopped by user";
+        } else {
+          statusText.textContent = "Error: " + err.message;
+        }
       } finally {
         clearInterval(pollTimer);
-        generateBtn.disabled = false;
+        activeAbort = null;
+        setBusy(false);
+      }
+    }
+
+    generateBtn.onclick = () => {
+      const topic = topicInput.value.trim();
+      if (!topic) return;
+      runRequest("/generate", "POST", {
+        topic,
+        context: contextInput.value.trim(),
+      });
+    };
+
+    stopBtn.onclick = async () => {
+      stopBtn.disabled = true;
+      statusText.textContent = "Stopping processes...";
+      try {
+        await fetch("/stop", { method: "POST" });
+      } catch (_) {}
+      if (activeAbort) activeAbort.abort();
+    };
+
+    async function saveEdits() {
+      if (!currentSlug) return false;
+      const scenes = collectScenes();
+      const res = await fetch(`/outputs/${currentSlug}/project`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          topic: topicInput.value.trim(),
+          context: contextInput.value.trim(),
+          scenes,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        statusText.textContent = "Save failed: " + (err.detail || res.statusText);
+        return false;
+      }
+      progressWrap.classList.add("active");
+      statusText.textContent = "Saved script & context edits.";
+      return true;
+    }
+
+    saveEditsBtn.onclick = saveEdits;
+
+    regenVideoBtn.onclick = async () => {
+      if (await saveEdits()) {
+        await runRequest(`/outputs/${currentSlug}/regenerate`, "POST", { mode: "video_only" });
+      }
+    };
+
+    regenImagesBtn.onclick = async () => {
+      if (await saveEdits()) {
+        await runRequest(`/outputs/${currentSlug}/regenerate`, "POST", { mode: "images_and_video" });
       }
     };
 

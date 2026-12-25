@@ -1,27 +1,29 @@
 # ai-shorts-y
 
-Local vertical (9:16) YouTube Shorts generator powered by **Ollama**, **stable-diffusion.cpp (`sd-cli` + FLUX.1-schnell)**, **Edge TTS**, and **FFmpeg**, with both a **FastAPI Web UI** and a **CLI pipeline**.
+Local vertical (9:16) YouTube Shorts Studio powered by **Ollama**, **stable-diffusion.cpp (`sd-cli` + FLUX.1-schnell)**, **Edge TTS**, and **FFmpeg**, featuring an interactive **FastAPI Web UI** with editable scripts/context, per-scene regeneration, and a **Stop Generation** control.
 
 ---
 
 ## Architecture
 
-### Web UI Pipeline (`backend/main.py` + `frontend/index.html`)
+### Shorts Studio Pipeline (`backend/main.py` + `frontend/index.html`)
 
 ```text
-Topic
+Topic + Optional Context
   │
   ▼
 1. Ollama (qwen3:8b)         ──► 5-scene JSON script (narration + image_prompt)
   │                              unloads model immediately (keep_alive: 0)
   ▼
-2. sd-cli (FLUX.1-schnell)   ──► 5 vertical 512×896 PNGs (4 steps, Euler)
+2. sd-cli (FLUX.1-schnell)   ──► Vertical 512×896 PNGs (4 steps, Euler)
   │                              generated sequentially to protect unified memory
   ▼
-3. edge-tts                  ──► voiceover.mp3 (en-US-AriaNeural)
-  │
+3. edge-tts (per-scene)      ──► scene_1..N.mp3 + WordBoundary timings
+  │                              concatenated into voiceover.mp3 + 2–4 word captions.ass
   ▼
-4. ffmpeg                    ──► 1080×1920 H.264/AAC MP4 with title overlay (drawtext)
+4. ffmpeg                    ──► 1080×1920 H.264/AAC MP4 synced to each scene's audio
+                                 with Ken Burns motion (zoompan), xfade transitions,
+                                 color polish, and burned-in Shorts captions
 ```
 
 ### CLI Pipeline (`faceless-content-cli`)
@@ -42,9 +44,9 @@ The pipeline expects the following tools and models in the parent `ai-shorts` wo
   - `clip_l.safetensors`
   - `t5xxl_fp16.safetensors`
   - `ae.safetensors`
-- **FFmpeg & FFprobe**: installed on `PATH` with `libx264`, `aac`, and `drawtext` filter support
+- **FFmpeg & FFprobe**: installed on `PATH` with `libx264`, `aac`, `ass`/`subtitles`, `zoompan`, and `xfade`
 
-> **Unified Memory Constraint:** Do not run Ollama inference and `sd-cli` image generation concurrently. The backend sets `keep_alive: 0` on Ollama requests and generates scene images one at a time.
+> **Unified Memory Constraint:** Do not run Ollama inference and `sd-cli` image generation concurrently. The backend sets `keep_alive: 0` on Ollama requests and generates scene images sequentially.
 
 ---
 
@@ -53,11 +55,13 @@ The pipeline expects the following tools and models in the parent `ai-shorts` wo
 ```text
 ai-shorts-y/
 ├── backend/
-│   └── main.py                             # FastAPI server, pipeline runner, static mounts
+│   └── main.py                             # FastAPI studio server, cancellable pipeline, edit/regen APIs
 ├── frontend/
-│   └── index.html                          # Single-page Web UI (topic form, progress bar, player)
+│   └── index.html                          # Shorts Studio UI (editor, stop button, player)
 ├── .agents/
 │   └── skills/
+│       ├── product-vision/SKILL.md         # Creator studio vision & iterative editing requirements
+│       ├── project-workflow/SKILL.md       # Implementation plan & manual verification workflow
 │       ├── shorts-video-pipeline/SKILL.md  # CLI pipeline skill
 │       └── shorts-web-ui/SKILL.md          # Web UI skill
 ├── .gitignore                              # Excludes outputs/, faceless-output/, output/, media, .venv/
@@ -75,7 +79,7 @@ cd ai-shorts-y
 ../.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 3000
 ```
 
-Open [http://127.0.0.1:3000](http://127.0.0.1:3000) in your browser, enter a topic (e.g. `why the sky is blue`), and click **Generate**.
+Open [http://127.0.0.1:3000](http://127.0.0.1:3000) in your browser.
 
 ---
 
@@ -84,36 +88,19 @@ Open [http://127.0.0.1:3000](http://127.0.0.1:3000) in your browser, enter a top
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/` | Serves `frontend/index.html`. |
-| `POST` | `/generate` | Accepts `{"topic": "<topic>"}`, runs the full pipeline, and returns `{"video_path", "script", "images"}`. Returns `409` if a job is already running. |
-| `GET` | `/status` | Returns live job progress: `{"state", "step", "progress", "topic", "video_path", "script", "images", "error"}`. |
-| `GET` | `/outputs` | Lists all generated Shorts found in `outputs/<slug>/video.mp4`. |
-| `GET` | `/outputs/<slug>/<file>` | Serves generated `video.mp4`, `voiceover.mp3`, `script.txt`, and `scene_1.png`–`scene_5.png`. |
-
-### Example `curl` Request
-
-```bash
-curl -X POST http://127.0.0.1:3000/generate \
-  -H "Content-Type: application/json" \
-  -d '{"topic": "why the sky is blue"}'
-```
-
----
-
-## CLI Usage (`faceless-content-cli`)
-
-From the parent `ai-shorts/` directory:
-
-```bash
-source .venv/bin/activate
-faceless video "why the sky is blue"
-```
-
-CLI outputs are written to `../faceless-output/<slug>/video.mp4`.
+| `POST` | `/generate` | Accepts `{"topic", "context"}`, runs the full pipeline, and returns project + `video_path`. |
+| `POST` | `/stop` | Cancels the active generation and terminates any running subprocess (`sd-cli` / `ffmpeg`). |
+| `GET` | `/status` | Returns live job progress (`state`, `step`, `progress`, `topic`, `slug`, `video_path`, `images`). |
+| `GET` | `/outputs` | Lists all projects found in `outputs/`. |
+| `GET` | `/outputs/{slug}/project` | Returns `topic`, `context`, `scenes`, `script`, `images`, and `video_path`. |
+| `PUT` | `/outputs/{slug}/project` | Saves edited `context` and `scenes` to `context.txt`, `scenes.json`, and `script.txt`. |
+| `POST` | `/outputs/{slug}/regenerate` | Regenerates from saved edits (`mode`: `"video_only"`, `"images_and_video"`, or `"full"`). |
+| `POST` | `/outputs/{slug}/scenes/{idx}/regenerate` | Regenerates a single scene's image and rebuilds the video. |
 
 ---
 
 ## Generated Outputs & Git Policy
 
-- Web UI outputs are saved under `outputs/<slug>/` (`script.txt`, `scene_1.png`–`scene_5.png`, `voiceover.mp3`, `video.mp4`).
+- Web UI projects are saved under `outputs/<slug>/` (`topic.txt`, `context.txt`, `scenes.json`, `script.txt`, `scene_*.png`, `scene_*.mp3`, `captions.ass`, `voiceover.mp3`, `video.mp4`).
 - CLI outputs are saved under `faceless-output/<slug>/`.
 - Both `outputs/` and `faceless-output/` (along with `*.mp4`, `*.png`, `*.jpg`, `*.wav`, `*.mp3`, and `.venv/`) are ignored by `.gitignore` and must not be committed.
