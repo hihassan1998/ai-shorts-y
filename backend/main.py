@@ -952,18 +952,25 @@ Source text: {source_text.strip()}
 Creator's take: {your_take.strip()}
 Tone: {tone_val}
 
-Return a JSON array of exactly 8 objects: [{{"text": "...", "image_prompt": "..."}}].
-- 10-18 words per scene.
-- image_prompt: subject + lighting + camera angle + mood only. Never ask for
-  text or words inside the image.{extra}"""
+Return a JSON object with three keys:
+1. "title": a short, catchy 4-8 word YouTube Shorts title based on the creator's take (no platform names or banned words).
+2. "scenes": a JSON array of exactly 8 objects: [{{"text": "...", "image_prompt": "..."}}].
+   - 10-18 words per scene.
+   - image_prompt: subject + lighting + camera angle + mood only. Never ask for text or words inside the image.
+3. "youtube": an object with:
+   - "titles": array of 3 catchy YouTube Shorts titles (under 60 chars, include #Shorts).
+   - "description": 2-3 short lines summarizing the commentary plus 4-6 relevant hashtags.
+   - "tags": comma-separated string of 8-12 SEO tags.
+   - "thumbnail_prompt": a short, ready-to-paste Gemini prompt to generate a vertical 9:16 YouTube Shorts thumbnail tailored to this video's title and mood, explicitly asking for HUGE BOLD STACKED VERTICAL title text of the video title with high contrast and no clutter.{extra}"""
     payload = json.dumps(
         {
             "model": "qwen3:8b",
             "prompt": prompt,
+            "format": "json",
             "stream": False,
             "think": False,
             "keep_alive": 0 if strict_retry else "1m",
-            "options": {"num_predict": 2000},
+            "options": {"num_predict": 2400},
         }
     ).encode("utf-8")
     req = urllib.request.Request(
@@ -977,17 +984,25 @@ Return a JSON array of exactly 8 objects: [{{"text": "...", "image_prompt": "...
     return data.get("response", "").strip()
 
 
-def _parse_scenes_json(raw: str) -> list[dict[str, str]]:
+def _parse_from_text_payload(raw: str, your_take: str, tone: str) -> tuple[str, list[dict[str, str]], dict[str, Any]]:
     cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s*```$", "", cleaned).strip()
     parsed = json.loads(cleaned)
-    if isinstance(parsed, dict) and isinstance(parsed.get("scenes"), list):
-        parsed = parsed["scenes"]
-    if not isinstance(parsed, list) or not parsed:
-        raise ValueError("Expected a non-empty JSON array of scenes")
+
+    raw_title = ""
+    raw_yt: Any = None
+    if isinstance(parsed, dict):
+        raw_title = str(parsed.get("title") or "").strip()
+        raw_yt = parsed.get("youtube")
+        scenes_list = parsed.get("scenes")
+    else:
+        scenes_list = parsed
+
+    if not isinstance(scenes_list, list) or not scenes_list:
+        raise ValueError("Expected a non-empty scenes array")
     result: list[dict[str, str]] = []
-    for item in parsed[:8]:
+    for item in scenes_list[:8]:
         if not isinstance(item, dict):
             continue
         txt = str(item.get("text") or item.get("narration") or "").strip()
@@ -996,16 +1011,20 @@ def _parse_scenes_json(raw: str) -> list[dict[str, str]]:
             result.append({"text": txt, "narration": txt, "image_prompt": img_p or "Cinematic vertical scene, moody lighting"})
     if not result:
         raise ValueError("Parsed JSON contained no valid scene objects")
-    return result
+
+    fallback_title = " ".join(your_take.strip().split()[:7]).rstrip("?!.") or "Commentary Short"
+    title = raw_title or fallback_title
+    youtube_meta = _normalize_youtube_metadata(raw_yt, title, tone, result)
+    return title, result, youtube_meta
 
 
-def _generate_from_text_script(source_text: str, tone: str, your_take: str) -> list[dict[str, str]]:
+def _generate_from_text_script(source_text: str, tone: str, your_take: str) -> tuple[str, list[dict[str, str]], dict[str, Any]]:
     raw = _call_ollama_from_text(source_text, tone, your_take, strict_retry=False)
     try:
-        scenes = _parse_scenes_json(raw)
+        title, scenes, yt = _parse_from_text_payload(raw, your_take, tone)
     except Exception:
         raw_retry = _call_ollama_from_text(source_text, tone, your_take, strict_retry=True)
-        scenes = _parse_scenes_json(raw_retry)
+        title, scenes, yt = _parse_from_text_payload(raw_retry, your_take, tone)
     else:
         try:
             unload_req = urllib.request.Request(
@@ -1018,7 +1037,7 @@ def _generate_from_text_script(source_text: str, tone: str, your_take: str) -> l
                 pass
         except Exception:
             pass
-    return scenes
+    return title, scenes, yt
 
 
 async def _tts_full_async(text: str, mp3_path: Path) -> None:
@@ -1026,10 +1045,11 @@ async def _tts_full_async(text: str, mp3_path: Path) -> None:
     await comm.save(str(mp3_path))
 
 
-def run_pipeline(scenes: list[dict[str, str]], job_id: str) -> dict[str, Any]:
+def run_pipeline(scenes: list[dict[str, str]], job_id: str, status_job_id: str | None = None, topic_title: str = "") -> dict[str, Any]:
     out_dir = OUTPUTS_DIR / job_id
     out_dir.mkdir(parents=True, exist_ok=True)
     total = len(scenes)
+    status_id = status_job_id or job_id
 
     normalized_scenes: list[dict[str, str]] = []
     for s in scenes:
@@ -1046,8 +1066,8 @@ def run_pipeline(scenes: list[dict[str, str]], job_id: str) -> dict[str, Any]:
         _check_cancelled()
         pct = 10 + int((i - 1) / total * 40)
         msg = f"Generating image {i}/{total} (512x512) with sd-cli FLUX..."
-        _set_job_status(job_id, state="running", step=f"image_{i}", message=msg, progress=pct, script=joined_script, scenes=normalized_scenes, images=list(image_urls))
-        _set_status("running", msg, pct, slug=job_id, script=joined_script, images=list(image_urls))
+        _set_job_status(status_id, state="running", step=f"image_{i}", message=msg, progress=pct, script=joined_script, scenes=normalized_scenes, images=list(image_urls))
+        _set_status("running", msg, pct, topic=topic_title, slug=job_id, script=joined_script, images=list(image_urls))
 
         img_path = out_dir / f"scene_{i}.png"
         _run_cancellable(
@@ -1068,8 +1088,8 @@ def run_pipeline(scenes: list[dict[str, str]], job_id: str) -> dict[str, Any]:
         image_urls.append(f"/outputs/{job_id}/scene_{i}.png")
 
     _check_cancelled()
-    _set_job_status(job_id, state="running", step="voice", message="Generating per-scene voiceover & timed captions...", progress=52, images=image_urls)
-    _set_status("running", "Generating per-scene voiceover & timed captions...", 52, slug=job_id, script=joined_script, images=image_urls)
+    _set_job_status(status_id, state="running", step="voice", message="Generating per-scene voiceover & timed captions...", progress=52, images=image_urls)
+    _set_status("running", "Generating per-scene voiceover & timed captions...", 52, topic=topic_title, slug=job_id, script=joined_script, images=image_urls)
     scene_durations, voiceover_path, ass_path = _generate_per_scene_audio(normalized_scenes, out_dir)
     voice_path = out_dir / "voice.mp3"
     shutil.copy2(voiceover_path, voice_path)
@@ -1079,8 +1099,8 @@ def run_pipeline(scenes: list[dict[str, str]], job_id: str) -> dict[str, Any]:
         _check_cancelled()
         pct = 60 + int((i - 1) / total * 22)
         msg = f"Rendering zoompan clip {i}/{total} ({dur:.1f}s)..."
-        _set_job_status(job_id, state="running", step=f"clip_{i}", message=msg, progress=pct, images=image_urls)
-        _set_status("running", msg, pct, slug=job_id, script=joined_script, images=image_urls)
+        _set_job_status(status_id, state="running", step=f"clip_{i}", message=msg, progress=pct, images=image_urls)
+        _set_status("running", msg, pct, topic=topic_title, slug=job_id, script=joined_script, images=image_urls)
 
         img_path = out_dir / f"scene_{i}.png"
         clip_path = out_dir / f"clip_{i}.mp4"
@@ -1096,8 +1116,8 @@ def run_pipeline(scenes: list[dict[str, str]], job_id: str) -> dict[str, Any]:
         clip_paths.append(clip_path)
 
     _check_cancelled()
-    _set_job_status(job_id, state="running", step="concat", message="Concatenating video clips...", progress=86)
-    _set_status("running", "Concatenating video clips...", 86, slug=job_id, script=joined_script, images=image_urls)
+    _set_job_status(status_id, state="running", step="concat", message="Concatenating video clips...", progress=86)
+    _set_status("running", "Concatenating video clips...", 86, topic=topic_title, slug=job_id, script=joined_script, images=image_urls)
     concat_file = out_dir / "clips_concat.txt"
     concat_file.write_text("\n".join(f"file '{p.name}'" for p in clip_paths) + "\n", encoding="utf-8")
     silent_video = out_dir / "video_silent.mp4"
@@ -1109,8 +1129,8 @@ def run_pipeline(scenes: list[dict[str, str]], job_id: str) -> dict[str, Any]:
     )
 
     _check_cancelled()
-    _set_job_status(job_id, state="running", step="mux", message="Muxing audio and burning captions...", progress=94)
-    _set_status("running", "Muxing audio and burning captions...", 94, slug=job_id, script=joined_script, images=image_urls)
+    _set_job_status(status_id, state="running", step="mux", message="Muxing audio and burning captions...", progress=94)
+    _set_status("running", "Muxing audio and burning captions...", 94, topic=topic_title, slug=job_id, script=joined_script, images=image_urls)
     final_path = out_dir / "final.mp4"
     if ass_path.exists():
         escaped_ass = str(ass_path).replace("\\", "/").replace(":", r"\:")
@@ -1129,19 +1149,23 @@ def run_pipeline(scenes: list[dict[str, str]], job_id: str) -> dict[str, Any]:
 
     video_url = f"/outputs/{job_id}/final.mp4"
     _set_job_status(
-        job_id,
+        status_id,
         state="done",
         step="done",
         message="Complete",
         progress=100,
+        slug=job_id,
+        topic=topic_title,
         video_path=video_url,
         script=joined_script,
         scenes=normalized_scenes,
         images=image_urls,
     )
-    _set_status("done", "Complete", 100, slug=job_id, video_path=video_url, script=joined_script, images=image_urls)
+    _set_status("done", "Complete", 100, topic=topic_title, slug=job_id, video_path=video_url, script=joined_script, images=image_urls)
     return {
-        "job_id": job_id,
+        "job_id": status_id,
+        "slug": job_id,
+        "topic": topic_title,
         "video_path": video_url,
         "script": joined_script,
         "scenes": normalized_scenes,
@@ -1152,12 +1176,19 @@ def run_pipeline(scenes: list[dict[str, str]], job_id: str) -> dict[str, Any]:
 def _run_from_text_job(job_id: str, source_text: str, tone: str, your_take: str) -> None:
     cancel_event.clear()
     try:
-        _set_job_status(job_id, state="running", step="script", message="Writing 8-scene commentary script with Ollama...", progress=5)
-        raw_scenes = _generate_from_text_script(source_text, tone, your_take)
+        _set_job_status(job_id, state="running", step="script", message="Writing 8-scene commentary script, title & YouTube pack with Ollama...", progress=5)
+        title, raw_scenes, youtube_meta = _generate_from_text_script(source_text, tone, your_take)
         scenes, warnings = _anonymize_scenes(raw_scenes)
         if warnings:
             _set_job_status(job_id, warnings=warnings)
-        run_pipeline(scenes, job_id)
+        output_slug = _slugify(title)
+        out_dir = OUTPUTS_DIR / output_slug
+        out_dir.mkdir(parents=True, exist_ok=True)
+        context_summary = f"{tone.strip()}\n{your_take.strip()}".strip()
+        settings = {"scene_count": len(scenes), "image_size": "fast"}
+        _save_project_files(out_dir, title, context_summary, scenes, youtube=youtube_meta, settings=settings)
+        _set_job_status(job_id, slug=output_slug, topic=title, youtube=youtube_meta)
+        run_pipeline(scenes, output_slug, status_job_id=job_id, topic_title=title)
     except subprocess.CalledProcessError as exc:
         err_msg = exc.stderr or exc.output or str(exc)
         _set_job_status(job_id, state="error", step="error", message=f"Subprocess failed: {err_msg}", error=err_msg, stderr=err_msg, progress=0)
@@ -1203,6 +1234,15 @@ def stop_generation() -> dict[str, Any]:
     return {"stopped": True}
 
 
+def _project_mtime(entry: Path) -> float:
+    mtimes = [entry.stat().st_mtime]
+    for name in ("final.mp4", "video.mp4", "scenes.json", "script.txt"):
+        p = entry / name
+        if p.exists():
+            mtimes.append(p.stat().st_mtime)
+    return max(mtimes)
+
+
 @app.get("/outputs")
 def list_outputs() -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
@@ -1212,7 +1252,7 @@ def list_outputs() -> list[dict[str, Any]]:
         e for e in OUTPUTS_DIR.iterdir()
         if e.is_dir() and ((e / "video.mp4").exists() or (e / "final.mp4").exists() or (e / "scenes.json").exists())
     ]
-    for entry in sorted(entries, key=lambda p: p.stat().st_mtime, reverse=True):
+    for entry in sorted(entries, key=_project_mtime, reverse=True):
         items.append(_load_project(entry.name))
     return items
 
@@ -1306,7 +1346,7 @@ def _run_topic_generate(
     settings = {"scene_count": len(scenes), "image_size": size_key}
     _save_project_files(out_dir, effective_topic, clean_context, scenes, youtube=youtube_meta, settings=settings)
 
-    result = run_pipeline(scenes, slug)
+    result = run_pipeline(scenes, slug, topic_title=effective_topic)
     final_mp4 = out_dir / "final.mp4"
     if final_mp4.exists():
         shutil.copy2(final_mp4, out_dir / "video.mp4")
