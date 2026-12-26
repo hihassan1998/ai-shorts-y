@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>From Text — Shorts Studio</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0d1117;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --danger: #dc2626;
+      --danger-hover: #b91c1c;
+      --secondary: #21262d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 2rem 1rem;
+    }
+    .container {
+      max-width: 1020px;
+      margin: 0 auto;
+      display: grid;
+      gap: 1.5rem;
+    }
+    .navbar {
+      display: flex;
+      gap: 0.75rem;
+      align-items: center;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.75rem 1.25rem;
+    }
+    .navbar a {
+      color: var(--muted);
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.95rem;
+      padding: 0.4rem 0.8rem;
+      border-radius: 8px;
+    }
+    .navbar a:hover { color: var(--text); background: var(--bg); }
+    .navbar a.active { color: #fff; background: var(--accent); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.25rem;
+    }
+    h1 { margin: 0 0 0.4rem; font-size: 1.5rem; }
+    h2 { margin: 0 0 0.75rem; font-size: 1.1rem; }
+    p.sub { margin: 0; color: var(--muted); font-size: 0.92rem; }
+    label.field-label {
+      display: block;
+      margin-top: 1rem;
+      margin-bottom: 0.35rem;
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+    input[type="text"], textarea {
+      width: 100%;
+      padding: 0.7rem 0.9rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 0.95rem;
+      font-family: inherit;
+    }
+    textarea { resize: vertical; min-height: 96px; }
+    .row {
+      display: flex;
+      gap: 0.75rem;
+      margin-top: 1.15rem;
+      flex-wrap: wrap;
+    }
+    button {
+      padding: 0.75rem 1.25rem;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 600;
+      font-size: 0.95rem;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: var(--accent-hover); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.danger { background: var(--danger); }
+    button.danger:hover:not(:disabled) { background: var(--danger-hover); }
+    .progress-wrap {
+      margin-top: 1rem;
+      display: none;
+    }
+    .progress-wrap.active { display: block; }
+    .bar-bg {
+      height: 10px;
+      border-radius: 999px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 0.3s ease;
+    }
+    .status-text {
+      margin-top: 0.5rem;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    .warn-text {
+      margin-top: 0.4rem;
+      color: #f59e0b;
+      font-size: 0.85rem;
+    }
+    .result-grid {
+      display: grid;
+      grid-template-columns: 300px 1fr;
+      gap: 1.25rem;
+      align-items: start;
+    }
+    @media (max-width: 780px) {
+      .result-grid { grid-template-columns: 1fr; }
+    }
+    video {
+      width: 100%;
+      aspect-ratio: 9 / 16;
+      border-radius: 10px;
+      background: #000;
+      border: 1px solid var(--border);
+    }
+    pre {
+      white-space: pre-wrap;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.85rem;
+      font-size: 0.9rem;
+      line-height: 1.5;
+      margin: 0.5rem 0 1rem;
+    }
+    .thumbs {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+      gap: 0.5rem;
+      margin-top: 0.5rem;
+    }
+    .thumbs img {
+      width: 100%;
+      aspect-ratio: 9 / 16;
+      object-fit: cover;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+    }
+    footer.site-footer {
+      border-top: 1px solid var(--border);
+      padding-top: 1rem;
+      margin-top: 0.25rem;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.85rem;
+      line-height: 1.6;
+    }
+    footer.site-footer a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    footer.site-footer a:hover { text-decoration: underline; }
+    footer.site-footer .sep { margin: 0 0.5rem; color: var(--border); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <nav class="navbar">
+      <a href="/">Shorts Studio</a>
+      <a href="/from-text" class="active">From Text</a>
+    </nav>
+
+    <div class="card">
+      <h1>Shorts from Human Text</h1>
+      <p class="sub">Turn any human-written post, thread, or excerpt into original commentary Shorts — 100% local (Ollama + sd-cli FLUX + edge-tts + FFmpeg).</p>
+
+      <label class="field-label" for="sourceText">Paste human-written text (required)</label>
+      <textarea id="sourceText" placeholder="Paste a forum post, comment thread, social media reply, or blog excerpt..."></textarea>
+
+      <label class="field-label" for="tone">Tone / context</label>
+      <input id="tone" type="text" placeholder='e.g. "dramatic", "funny", "investigative", "r/AskReddit" (tone only, never shown in output)' />
+
+      <label class="field-label" for="yourTake">Your take / angle (required)</label>
+      <textarea id="yourTake" placeholder="What's YOUR opinion on this? This becomes the hook of the video."></textarea>
+
+      <div class="row">
+        <button id="generateBtn" disabled>Generate Short</button>
+        <button id="stopBtn" class="danger" disabled>Stop Generation</button>
+      </div>
+
+      <div id="progressWrap" class="progress-wrap">
+        <div class="bar-bg"><div id="barFill" class="bar-fill"></div></div>
+        <div id="statusText" class="status-text">Idle</div>
+        <div id="warnText" class="warn-text"></div>
+      </div>
+    </div>
+
+    <div id="resultCard" class="card" style="display:none;">
+      <div class="result-grid">
+        <div>
+          <video id="videoPlayer" controls playsinline></video>
+          <div id="thumbs" class="thumbs"></div>
+        </div>
+        <div>
+          <h2>Generated Commentary Script</h2>
+          <pre id="scriptBox"></pre>
+        </div>
+      </div>
+    </div>
+
+    <footer class="site-footer">
+      <div>This is a demo project under <strong>Another AI</strong>.</div>
+      <div>
+        <a href="https://anotheraiplatform.com" target="_blank" rel="noopener noreferrer">anotheraiplatform.com</a>
+        <span class="sep">|</span>
+        <a href="https://www.linkedin.com/company/anotherai/" target="_blank" rel="noopener noreferrer">Another AI on LinkedIn</a>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    const sourceTextInput = document.getElementById("sourceText");
+    const toneInput = document.getElementById("tone");
+    const yourTakeInput = document.getElementById("yourTake");
+    const generateBtn = document.getElementById("generateBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    const progressWrap = document.getElementById("progressWrap");
+    const barFill = document.getElementById("barFill");
+    const statusText = document.getElementById("statusText");
+    const warnText = document.getElementById("warnText");
+    const resultCard = document.getElementById("resultCard");
+    const videoPlayer = document.getElementById("videoPlayer");
+    const thumbs = document.getElementById("thumbs");
+    const scriptBox = document.getElementById("scriptBox");
+
+    let pollTimer = null;
+    let isRunning = false;
+
+    function updateButtonState() {
+      generateBtn.disabled = isRunning || yourTakeInput.value.trim().length === 0;
+      stopBtn.disabled = !isRunning;
+    }
+
+    yourTakeInput.addEventListener("input", updateButtonState);
+
+    function showResult(st) {
+      resultCard.style.display = "block";
+      if (st.video_path) {
+        videoPlayer.src = st.video_path + "?t=" + Date.now();
+      }
+      scriptBox.textContent = st.script || "";
+      thumbs.innerHTML = "";
+      (st.images || []).forEach((src) => {
+        const img = document.createElement("img");
+        img.src = src + "?t=" + Date.now();
+        thumbs.appendChild(img);
+      });
+    }
+
+    async function pollJob(jobId) {
+      try {
+        const res = await fetch(`/status/${jobId}`);
+        if (!res.ok) return;
+        const st = await res.json();
+        barFill.style.width = (st.progress || 0) + "%";
+        statusText.textContent = `[${st.step}] ${st.message || st.state}`;
+        if (st.warnings && st.warnings.length > 0) {
+          warnText.textContent = "Anonymization notices: " + st.warnings.join(" | ");
+        }
+        if (st.state === "done") {
+          clearInterval(pollTimer);
+          isRunning = false;
+          updateButtonState();
+          showResult(st);
+        } else if (st.state === "error" || st.state === "stopped") {
+          clearInterval(pollTimer);
+          isRunning = false;
+          updateButtonState();
+        }
+      } catch (_) {}
+    }
+
+    generateBtn.onclick = async () => {
+      const source_text = sourceTextInput.value.trim();
+      const tone = toneInput.value.trim();
+      const your_take = yourTakeInput.value.trim();
+      if (!your_take) return;
+
+      isRunning = true;
+      updateButtonState();
+      progressWrap.classList.add("active");
+      barFill.style.width = "3%";
+      statusText.textContent = "Submitting job...";
+      warnText.textContent = "";
+
+      try {
+        const res = await fetch("/generate-from-text", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ source_text, tone, your_take }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || "Request failed");
+        }
+        const jobId = data.job_id;
+        pollTimer = setInterval(() => pollJob(jobId), 1500);
+        await pollJob(jobId);
+      } catch (err) {
+        statusText.textContent = "Error: " + err.message;
+        isRunning = false;
+        updateButtonState();
+      }
+    };
+
+    stopBtn.onclick = async () => {
+      stopBtn.disabled = true;
+      statusText.textContent = "Stopping processes...";
+      try {
+        await fetch("/stop", { method: "POST" });
+      } catch (_) {}
+    };
+
+    updateButtonState();
+  </script>
+</body>
+</html>

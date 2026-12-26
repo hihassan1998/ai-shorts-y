@@ -1,9 +1,11 @@
 import asyncio
 import json
 import re
+import shutil
 import subprocess
 import threading
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,8 @@ cancel_event = threading.Event()
 proc_lock = threading.Lock()
 current_proc: subprocess.Popen[str] | None = None
 
+jobs: dict[str, dict[str, Any]] = {}
+
 status_state: dict[str, Any] = {
     "state": "idle",
     "step": "Idle",
@@ -54,6 +58,12 @@ class GenerateRequest(BaseModel):
     context: str = ""
     scene_count: int = 8
     image_size: str = "fast"
+
+
+class GenerateFromTextRequest(BaseModel):
+    source_text: str = ""
+    tone: str = ""
+    your_take: str = ""
 
 
 class SceneItem(BaseModel):
@@ -111,7 +121,28 @@ def _check_cancelled() -> None:
         raise GenerationCancelled("Stopped by user")
 
 
-def _run_cancellable(cmd: list[str]) -> str:
+def _set_job_status(job_id: str, **fields: Any) -> None:
+    entry = jobs.setdefault(
+        job_id,
+        {
+            "job_id": job_id,
+            "state": "running",
+            "step": "script",
+            "message": "Starting...",
+            "progress": 0,
+            "video_path": None,
+            "script": None,
+            "scenes": [],
+            "images": [],
+            "warnings": [],
+            "error": None,
+            "stderr": None,
+        },
+    )
+    entry.update(fields)
+
+
+def _run_cancellable(cmd: list[str], cwd: Path | None = None) -> str:
     global current_proc
     _check_cancelled()
     with proc_lock:
@@ -119,18 +150,20 @@ def _run_cancellable(cmd: list[str]) -> str:
             raise GenerationCancelled("Stopped by user")
         proc = subprocess.Popen(
             cmd,
+            cwd=str(cwd) if cwd else None,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.PIPE,
             text=True,
         )
         current_proc = proc
 
     try:
-        stdout, _ = proc.communicate()
+        stdout, stderr = proc.communicate()
         if cancel_event.is_set():
             raise GenerationCancelled("Stopped by user")
         if proc.returncode != 0:
-            raise subprocess.CalledProcessError(proc.returncode, cmd, output=stdout)
+            err_detail = (stderr or stdout or "").strip()
+            raise subprocess.CalledProcessError(proc.returncode, cmd, output=stdout, stderr=err_detail)
         return stdout or ""
     finally:
         with proc_lock:
@@ -819,14 +852,306 @@ def _execute_pipeline(
         raise
 
 
+BANNED_SOURCE_TERMS = [
+    r"\breddit\b",
+    r"\byoutube\b",
+    r"\bcomment(?:\s+section)?s?\b",
+    r"\bthreads?\b",
+    r"\bposts?\b",
+    r"\bforums?\b",
+    r"\bsubreddits?\b",
+    r"\bOP\b",
+    r"(?:^|\s)u/\S*",
+    r"(?:^|\s)r/\S*",
+    r"\bAITA\b",
+    r"\boriginal\s+poster\b",
+    r"\baccording\s+to\b",
+    r"\bsomeone\s+wrote\b",
+    r"\ba\s+user\s+said\b",
+]
+
+
+def _anonymize_scenes(scenes: list[dict[str, str]]) -> tuple[list[dict[str, str]], list[str]]:
+    warnings: list[str] = []
+    cleaned: list[dict[str, str]] = []
+    for idx, sc in enumerate(scenes, start=1):
+        text = str(sc.get("text") or sc.get("narration") or "").strip()
+        img_prompt = str(sc.get("image_prompt") or "").strip()
+        for field_name, val in (("text", text), ("image_prompt", img_prompt)):
+            updated = val
+            for pat in BANNED_SOURCE_TERMS:
+                if re.search(pat, updated, flags=re.IGNORECASE):
+                    warnings.append(f"Scene {idx} {field_name}: stripped banned term matching {pat}")
+                    updated = re.sub(pat, " ", updated, flags=re.IGNORECASE)
+            updated = re.sub(r"\s{2,}", " ", updated).strip(" ,;:-")
+            if field_name == "text":
+                text = updated
+            else:
+                img_prompt = updated
+        cleaned.append({"text": text, "narration": text, "image_prompt": img_prompt})
+    return cleaned, warnings
+
+
+def _call_ollama_from_text(source_text: str, tone: str, your_take: str, strict_retry: bool = False) -> str:
+    tone_val = tone.strip() or "conversational, engaging"
+    extra = "\nReturn ONLY raw JSON, no markdown." if strict_retry else ""
+    prompt = f"""You are a Shorts scriptwriter. You are given a piece of human-written text
+from somewhere online — it could be a forum post, a comment thread, a social
+media reply, or a blog excerpt — plus the creator's personal take on it.
+
+Your job is NOT to retell the source text. Your job is to make a video that
+starts from the creator's take and uses the source text as evidence.
+
+Rules:
+- Scene 1: Open with the creator's take as a bold, provocative statement.
+  Do NOT quote the source text.
+- Scene 2: Briefly reference the situation in the source text as "the story"
+  — one sentence max.
+- Scene 3: Add a first-person line like "I've seen this before" or
+  "This reminds me of..." (the creator's voice).
+- Scenes 4-6: Unpack the debate/reactions, framed through the creator's take.
+- Scene 7: A counter-argument or nuance that makes the take feel balanced.
+- Scene 8: End with a question that asks viewers for THEIR take, not the
+  source's question.
+
+HARD CONSTRAINTS — never violate:
+- Never mention the source of the text. Do not say "Reddit", "YouTube",
+  "comment section", "thread", "post", "forum", "subreddit", "OP", "u/",
+  "r/", "AITA", "original poster", or any platform name.
+- Never quote the source text verbatim. Paraphrase only.
+- Never include usernames, handles, or identifying details.
+- Never say "according to", "someone wrote", "a user said", or similar.
+- The video must read as the creator's original commentary, not a repost.
+
+Source text: {source_text.strip()}
+Creator's take: {your_take.strip()}
+Tone: {tone_val}
+
+Return a JSON array of exactly 8 objects: [{{"text": "...", "image_prompt": "..."}}].
+- 10-18 words per scene.
+- image_prompt: subject + lighting + camera angle + mood only. Never ask for
+  text or words inside the image.{extra}"""
+    payload = json.dumps(
+        {
+            "model": "qwen3:8b",
+            "prompt": prompt,
+            "stream": False,
+            "think": False,
+            "keep_alive": 0 if strict_retry else "1m",
+            "options": {"num_predict": 2000},
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        "http://localhost:11434/api/generate",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=180) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return data.get("response", "").strip()
+
+
+def _parse_scenes_json(raw: str) -> list[dict[str, str]]:
+    cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+    parsed = json.loads(cleaned)
+    if isinstance(parsed, dict) and isinstance(parsed.get("scenes"), list):
+        parsed = parsed["scenes"]
+    if not isinstance(parsed, list) or not parsed:
+        raise ValueError("Expected a non-empty JSON array of scenes")
+    result: list[dict[str, str]] = []
+    for item in parsed[:8]:
+        if not isinstance(item, dict):
+            continue
+        txt = str(item.get("text") or item.get("narration") or "").strip()
+        img_p = str(item.get("image_prompt") or "").strip()
+        if txt:
+            result.append({"text": txt, "narration": txt, "image_prompt": img_p or "Cinematic vertical scene, moody lighting"})
+    if not result:
+        raise ValueError("Parsed JSON contained no valid scene objects")
+    return result
+
+
+def _generate_from_text_script(source_text: str, tone: str, your_take: str) -> list[dict[str, str]]:
+    raw = _call_ollama_from_text(source_text, tone, your_take, strict_retry=False)
+    try:
+        scenes = _parse_scenes_json(raw)
+    except Exception:
+        raw_retry = _call_ollama_from_text(source_text, tone, your_take, strict_retry=True)
+        scenes = _parse_scenes_json(raw_retry)
+    else:
+        try:
+            unload_req = urllib.request.Request(
+                "http://localhost:11434/api/generate",
+                data=json.dumps({"model": "qwen3:8b", "keep_alive": 0}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(unload_req, timeout=15):
+                pass
+        except Exception:
+            pass
+    return scenes
+
+
+async def _tts_full_async(text: str, mp3_path: Path) -> None:
+    comm = edge_tts.Communicate(text, "en-US-AriaNeural")
+    await comm.save(str(mp3_path))
+
+
+def run_pipeline(scenes: list[dict[str, str]], job_id: str) -> dict[str, Any]:
+    out_dir = OUTPUTS_DIR / job_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    total = len(scenes)
+
+    normalized_scenes: list[dict[str, str]] = []
+    for s in scenes:
+        txt = str(s.get("text") or s.get("narration") or "").strip()
+        img_p = str(s.get("image_prompt") or "").strip()
+        normalized_scenes.append({"text": txt, "narration": txt, "image_prompt": img_p})
+
+    joined_script = "\n\n".join(s["text"] for s in normalized_scenes if s["text"])
+    (out_dir / "scenes.json").write_text(json.dumps(normalized_scenes, indent=2), encoding="utf-8")
+    (out_dir / "script.txt").write_text(joined_script, encoding="utf-8")
+
+    image_urls: list[str] = []
+    for i, sc in enumerate(normalized_scenes, start=1):
+        _check_cancelled()
+        pct = 10 + int((i - 1) / total * 40)
+        msg = f"Generating image {i}/{total} (512x512) with sd-cli FLUX..."
+        _set_job_status(job_id, state="running", step=f"image_{i}", message=msg, progress=pct, script=joined_script, scenes=normalized_scenes, images=list(image_urls))
+        _set_status("running", msg, pct, slug=job_id, script=joined_script, images=list(image_urls))
+
+        img_path = out_dir / f"scene_{i}.png"
+        _run_cancellable(
+            [
+                "bin/sd-cli",
+                "--diffusion-model", "models/flux1-schnell-Q4_0.gguf",
+                "--vae", "models/ae.safetensors",
+                "--clip_l", "models/clip_l.safetensors",
+                "--t5xxl", "models/t5xxl_fp16.safetensors",
+                "-p", sc["image_prompt"],
+                "-W", "512",
+                "-H", "512",
+                "--steps", "4",
+                "-o", str(img_path),
+            ],
+            cwd=WORKSPACE_DIR,
+        )
+        image_urls.append(f"/outputs/{job_id}/scene_{i}.png")
+
+    clip_paths: list[Path] = []
+    for i in range(1, total + 1):
+        _check_cancelled()
+        pct = 50 + int((i - 1) / total * 25)
+        msg = f"Rendering zoompan clip {i}/{total}..."
+        _set_job_status(job_id, state="running", step=f"clip_{i}", message=msg, progress=pct, images=image_urls)
+        _set_status("running", msg, pct, slug=job_id, script=joined_script, images=image_urls)
+
+        img_path = out_dir / f"scene_{i}.png"
+        clip_path = out_dir / f"clip_{i}.mp4"
+        _run_cancellable(
+            [
+                "ffmpeg", "-y", "-loop", "1", "-i", str(img_path),
+                "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='min(zoom+0.0025,1.5)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=100:s=1080x1920:fps=25,trim=duration=4,format=yuv420p",
+                "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-pix_fmt", "yuv420p",
+                str(clip_path),
+            ]
+        )
+        clip_paths.append(clip_path)
+
+    _check_cancelled()
+    _set_job_status(job_id, state="running", step="concat", message="Concatenating video clips...", progress=78)
+    _set_status("running", "Concatenating video clips...", 78, slug=job_id, script=joined_script, images=image_urls)
+    concat_file = out_dir / "clips_concat.txt"
+    concat_file.write_text("\n".join(f"file '{p.name}'" for p in clip_paths) + "\n", encoding="utf-8")
+    silent_video = out_dir / "video_silent.mp4"
+    _run_cancellable(
+        [
+            "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_file),
+            "-c", "copy", str(silent_video),
+        ]
+    )
+
+    _check_cancelled()
+    _set_job_status(job_id, state="running", step="voice", message="Generating voiceover with edge-tts...", progress=86)
+    _set_status("running", "Generating voiceover with edge-tts...", 86, slug=job_id, script=joined_script, images=image_urls)
+    voice_path = out_dir / "voice.mp3"
+    asyncio.run(_tts_full_async(joined_script, voice_path))
+
+    _check_cancelled()
+    _set_job_status(job_id, state="running", step="mux", message="Muxing audio and video...", progress=94)
+    _set_status("running", "Muxing audio and video...", 94, slug=job_id, script=joined_script, images=image_urls)
+    final_path = out_dir / "final.mp4"
+    _run_cancellable(
+        [
+            "ffmpeg", "-y", "-i", str(silent_video), "-i", str(voice_path),
+            "-c:v", "copy", "-c:a", "aac", "-shortest", str(final_path),
+        ]
+    )
+
+    video_url = f"/outputs/{job_id}/final.mp4"
+    _set_job_status(
+        job_id,
+        state="done",
+        step="done",
+        message="Complete",
+        progress=100,
+        video_path=video_url,
+        script=joined_script,
+        scenes=normalized_scenes,
+        images=image_urls,
+    )
+    _set_status("done", "Complete", 100, slug=job_id, video_path=video_url, script=joined_script, images=image_urls)
+    return {
+        "job_id": job_id,
+        "video_path": video_url,
+        "script": joined_script,
+        "scenes": normalized_scenes,
+        "images": image_urls,
+    }
+
+
+def _run_from_text_job(job_id: str, source_text: str, tone: str, your_take: str) -> None:
+    cancel_event.clear()
+    try:
+        _set_job_status(job_id, state="running", step="script", message="Writing 8-scene commentary script with Ollama...", progress=5)
+        raw_scenes = _generate_from_text_script(source_text, tone, your_take)
+        scenes, warnings = _anonymize_scenes(raw_scenes)
+        if warnings:
+            _set_job_status(job_id, warnings=warnings)
+        run_pipeline(scenes, job_id)
+    except subprocess.CalledProcessError as exc:
+        err_msg = exc.stderr or exc.output or str(exc)
+        _set_job_status(job_id, state="error", step="error", message=f"Subprocess failed: {err_msg}", error=err_msg, stderr=err_msg, progress=0)
+    except GenerationCancelled:
+        _set_job_status(job_id, state="stopped", step="stopped", message="Stopped by user", progress=0)
+    except Exception as exc:
+        _set_job_status(job_id, state="error", step="error", message=f"Failed: {exc}", error=str(exc), progress=0)
+
+
 @app.get("/")
 def serve_frontend() -> FileResponse:
     return FileResponse(FRONTEND_DIR / "index.html")
 
 
+@app.get("/from-text")
+def serve_from_text() -> FileResponse:
+    return FileResponse(FRONTEND_DIR / "from-text.html")
+
+
 @app.get("/status")
 def get_status() -> dict[str, Any]:
     return status_state
+
+
+@app.get("/status/{job_id}")
+def get_job_status(job_id: str) -> dict[str, Any]:
+    if job_id not in jobs:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return jobs[job_id]
 
 
 @app.post("/stop")
@@ -915,6 +1240,52 @@ async def regenerate_project(slug: str, req: RegenerateRequest) -> dict[str, Any
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+def _run_topic_generate(topic: str, context: str, scene_count: int, image_size: str) -> dict[str, Any]:
+    cancel_event.clear()
+    slug = _slugify(topic)
+    out_dir = OUTPUTS_DIR / slug
+    out_dir.mkdir(parents=True, exist_ok=True)
+    size_key, _, _ = _resolve_image_size(image_size)
+    target_scenes = _clamp_scene_count(scene_count)
+
+    _set_status("running", f"Generating {target_scenes}-scene script & YouTube pack with Ollama...", 5, topic=topic, slug=slug)
+    scenes, youtube_meta = _generate_script_with_ollama(topic, context, target_scenes)
+    settings = {"scene_count": len(scenes), "image_size": size_key}
+    _save_project_files(out_dir, topic, context, scenes, youtube=youtube_meta, settings=settings)
+
+    result = run_pipeline(scenes, slug)
+    final_mp4 = out_dir / "final.mp4"
+    if final_mp4.exists():
+        shutil.copy2(final_mp4, out_dir / "video.mp4")
+
+    return {
+        "slug": slug,
+        "topic": topic,
+        "context": context,
+        "scenes": scenes,
+        "video_path": result["video_path"],
+        "script": result["script"],
+        "images": result["images"],
+        "youtube": youtube_meta,
+        "settings": settings,
+    }
+
+
+@app.post("/generate-from-text")
+async def generate_from_text(req: GenerateFromTextRequest) -> dict[str, str]:
+    source_text = req.source_text.strip()
+    your_take = req.your_take.strip()
+    if not source_text:
+        raise HTTPException(status_code=400, detail="source_text is required and cannot be empty")
+    if not your_take:
+        raise HTTPException(status_code=400, detail="your_take is required and cannot be empty")
+
+    job_id = f"text-{uuid.uuid4().hex[:8]}"
+    _set_job_status(job_id, state="running", step="script", message="Queued script generation...", progress=2)
+    asyncio.create_task(asyncio.to_thread(_run_from_text_job, job_id, source_text, req.tone, your_take))
+    return {"job_id": job_id}
+
+
 @app.post("/generate")
 async def generate_short(req: GenerateRequest) -> dict[str, Any]:
     topic = req.topic.strip()
@@ -922,16 +1293,11 @@ async def generate_short(req: GenerateRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Topic must not be empty")
     if status_state["state"] == "running":
         raise HTTPException(status_code=409, detail="A generation job is already running")
-    slug = _slugify(topic)
     try:
         return await asyncio.to_thread(
-            _execute_pipeline,
-            slug,
+            _run_topic_generate,
             topic,
             req.context,
-            True,
-            True,
-            None,
             req.scene_count,
             req.image_size,
         )

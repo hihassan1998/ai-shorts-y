@@ -32,6 +32,25 @@
       display: grid;
       gap: 1.5rem;
     }
+    .navbar {
+      display: flex;
+      gap: 0.75rem;
+      align-items: center;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.75rem 1.25rem;
+    }
+    .navbar a {
+      color: var(--muted);
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.95rem;
+      padding: 0.4rem 0.8rem;
+      border-radius: 8px;
+    }
+    .navbar a:hover { color: var(--text); background: var(--bg); }
+    .navbar a.active { color: #fff; background: var(--accent); }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
@@ -254,6 +273,10 @@
 </head>
 <body>
   <div class="container">
+    <nav class="navbar">
+      <a href="/" class="active">Shorts Studio</a>
+      <a href="/from-text">From Text</a>
+    </nav>
     <div class="card">
       <h1>Shorts Studio</h1>
       <p class="sub">Topic + Context &rarr; Ollama (5–10 scenes) &rarr; sd-cli FLUX (448&times;768 Fast / 512&times;896 HD) &rarr; per-scene edge-tts + captions &rarr; FFmpeg (Ken Burns + transitions)</p>
