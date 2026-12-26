@@ -27,7 +27,6 @@ MODELS_DIR = WORKSPACE_DIR / "models"
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="Shorts Studio")
-app.mount("/outputs", StaticFiles(directory=str(OUTPUTS_DIR)), name="outputs")
 
 cancel_event = threading.Event()
 proc_lock = threading.Lock()
@@ -846,6 +845,7 @@ def _execute_pipeline(
         )
         video_path = out_dir / "video.mp4"
         _assemble_video(image_paths, scene_durations, audio_path, ass_path, video_path)
+        shutil.copy2(video_path, out_dir / "final.mp4")
 
         video_url = f"/outputs/{slug}/video.mp4"
         _set_status(
@@ -1403,3 +1403,7 @@ async def generate_short(req: GenerateRequest) -> dict[str, Any]:
         raise HTTPException(status_code=499, detail="Generation stopped by user")
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+# Mount static outputs AFTER all /outputs/... API routes so PUT/POST routes are not shadowed
+app.mount("/outputs", StaticFiles(directory=str(OUTPUTS_DIR)), name="outputs")

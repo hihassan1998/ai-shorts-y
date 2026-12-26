@@ -197,6 +197,22 @@
       border-radius: 6px;
       border: 1px solid var(--border);
     }
+    .outputs-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-top: 0.75rem;
+    }
+    .chip {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 0.4rem 0.75rem;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      cursor: pointer;
+    }
+    .chip:hover, .chip.active { border-color: var(--accent); }
     footer.site-footer {
       border-top: 1px solid var(--border);
       padding-top: 1rem;
@@ -264,6 +280,11 @@
       </div>
     </div>
 
+    <div class="card">
+      <strong>Projects (Latest First)</strong>
+      <div id="outputsList" class="outputs-list"></div>
+    </div>
+
     <footer class="site-footer">
       <div>This is a demo project under <strong>Another AI</strong>.</div>
       <div>
@@ -288,6 +309,7 @@
     const videoPlayer = document.getElementById("videoPlayer");
     const thumbs = document.getElementById("thumbs");
     const scriptBox = document.getElementById("scriptBox");
+    const outputsList = document.getElementById("outputsList");
 
     let pollTimer = null;
     let elapsedTimer = null;
@@ -355,6 +377,24 @@
       } catch (_) {}
     }
 
+    async function loadOutputs(autoSelect = false) {
+      try {
+        const res = await fetch("/outputs");
+        const items = await res.json();
+        outputsList.innerHTML = "";
+        items.forEach((item) => {
+          const btn = document.createElement("button");
+          btn.className = "chip";
+          btn.textContent = item.slug;
+          btn.onclick = () => showResult(item);
+          outputsList.appendChild(btn);
+        });
+        if (autoSelect && items.length > 0 && resultCard.style.display === "none") {
+          showResult(items[0]);
+        }
+      } catch (_) {}
+    }
+
     async function pollJob(jobId) {
       try {
         const res = await fetch(`/status/${jobId}`);
@@ -386,6 +426,7 @@
           stopElapsedTimer();
           updateButtonState();
           showResult(st);
+          await loadOutputs(false);
         } else if (st.state === "error" || st.state === "stopped") {
           clearInterval(pollTimer);
           pollTimer = null;
@@ -469,6 +510,7 @@
       if (cached) {
         try { showResult(JSON.parse(cached)); } catch (_) {}
       }
+      await loadOutputs(true);
       const savedJobId = localStorage.getItem("from_text_job_id");
       if (savedJobId) {
         try {
