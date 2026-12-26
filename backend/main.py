@@ -711,7 +711,12 @@ def _load_project(slug: str) -> dict[str, Any]:
             pass
     img_files = sorted(out_dir.glob("scene_*.png"), key=_scene_num)
     imgs = [f"/outputs/{slug}/{p.name}" for p in img_files]
-    video_path = f"/outputs/{slug}/video.mp4" if (out_dir / "video.mp4").exists() else None
+    if (out_dir / "video.mp4").exists():
+        video_path = f"/outputs/{slug}/video.mp4"
+    elif (out_dir / "final.mp4").exists():
+        video_path = f"/outputs/{slug}/final.mp4"
+    else:
+        video_path = None
     return {
         "slug": slug,
         "topic": topic,
@@ -1062,20 +1067,28 @@ def run_pipeline(scenes: list[dict[str, str]], job_id: str) -> dict[str, Any]:
         )
         image_urls.append(f"/outputs/{job_id}/scene_{i}.png")
 
+    _check_cancelled()
+    _set_job_status(job_id, state="running", step="voice", message="Generating per-scene voiceover & timed captions...", progress=52, images=image_urls)
+    _set_status("running", "Generating per-scene voiceover & timed captions...", 52, slug=job_id, script=joined_script, images=image_urls)
+    scene_durations, voiceover_path, ass_path = _generate_per_scene_audio(normalized_scenes, out_dir)
+    voice_path = out_dir / "voice.mp3"
+    shutil.copy2(voiceover_path, voice_path)
+
     clip_paths: list[Path] = []
-    for i in range(1, total + 1):
+    for i, dur in enumerate(scene_durations, start=1):
         _check_cancelled()
-        pct = 50 + int((i - 1) / total * 25)
-        msg = f"Rendering zoompan clip {i}/{total}..."
+        pct = 60 + int((i - 1) / total * 22)
+        msg = f"Rendering zoompan clip {i}/{total} ({dur:.1f}s)..."
         _set_job_status(job_id, state="running", step=f"clip_{i}", message=msg, progress=pct, images=image_urls)
         _set_status("running", msg, pct, slug=job_id, script=joined_script, images=image_urls)
 
         img_path = out_dir / f"scene_{i}.png"
         clip_path = out_dir / f"clip_{i}.mp4"
+        frames = max(int(round(dur * 25)), 25)
         _run_cancellable(
             [
                 "ffmpeg", "-y", "-loop", "1", "-i", str(img_path),
-                "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='min(zoom+0.0025,1.5)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=100:s=1080x1920:fps=25,trim=duration=4,format=yuv420p",
+                "-vf", f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='min(zoom+0.0025,1.5)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25,trim=duration={dur:.3f},format=yuv420p",
                 "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-pix_fmt", "yuv420p",
                 str(clip_path),
             ]
@@ -1083,8 +1096,8 @@ def run_pipeline(scenes: list[dict[str, str]], job_id: str) -> dict[str, Any]:
         clip_paths.append(clip_path)
 
     _check_cancelled()
-    _set_job_status(job_id, state="running", step="concat", message="Concatenating video clips...", progress=78)
-    _set_status("running", "Concatenating video clips...", 78, slug=job_id, script=joined_script, images=image_urls)
+    _set_job_status(job_id, state="running", step="concat", message="Concatenating video clips...", progress=86)
+    _set_status("running", "Concatenating video clips...", 86, slug=job_id, script=joined_script, images=image_urls)
     concat_file = out_dir / "clips_concat.txt"
     concat_file.write_text("\n".join(f"file '{p.name}'" for p in clip_paths) + "\n", encoding="utf-8")
     silent_video = out_dir / "video_silent.mp4"
@@ -1096,21 +1109,23 @@ def run_pipeline(scenes: list[dict[str, str]], job_id: str) -> dict[str, Any]:
     )
 
     _check_cancelled()
-    _set_job_status(job_id, state="running", step="voice", message="Generating voiceover with edge-tts...", progress=86)
-    _set_status("running", "Generating voiceover with edge-tts...", 86, slug=job_id, script=joined_script, images=image_urls)
-    voice_path = out_dir / "voice.mp3"
-    asyncio.run(_tts_full_async(joined_script, voice_path))
-
-    _check_cancelled()
-    _set_job_status(job_id, state="running", step="mux", message="Muxing audio and video...", progress=94)
-    _set_status("running", "Muxing audio and video...", 94, slug=job_id, script=joined_script, images=image_urls)
+    _set_job_status(job_id, state="running", step="mux", message="Muxing audio and burning captions...", progress=94)
+    _set_status("running", "Muxing audio and burning captions...", 94, slug=job_id, script=joined_script, images=image_urls)
     final_path = out_dir / "final.mp4"
-    _run_cancellable(
-        [
+    if ass_path.exists():
+        escaped_ass = str(ass_path).replace("\\", "/").replace(":", r"\:")
+        mux_cmd = [
+            "ffmpeg", "-y", "-i", str(silent_video), "-i", str(voice_path),
+            "-vf", f"ass='{escaped_ass}'",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-shortest", str(final_path),
+        ]
+    else:
+        mux_cmd = [
             "ffmpeg", "-y", "-i", str(silent_video), "-i", str(voice_path),
             "-c:v", "copy", "-c:a", "aac", "-shortest", str(final_path),
         ]
-    )
+    _run_cancellable(mux_cmd)
 
     video_url = f"/outputs/{job_id}/final.mp4"
     _set_job_status(

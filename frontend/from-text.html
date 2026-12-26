@@ -127,6 +127,37 @@
       color: #f59e0b;
       font-size: 0.85rem;
     }
+    .active-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-top: 1rem;
+      padding: 0.75rem 1rem;
+      border-radius: 8px;
+      background: rgba(59, 130, 246, 0.12);
+      border: 1px solid rgba(59, 130, 246, 0.45);
+      font-size: 0.9rem;
+    }
+    .active-banner.active { display: flex; flex-wrap: wrap; }
+    .active-banner .pulse {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #22c55e;
+      margin-right: 0.5rem;
+      animation: pulseDot 1.2s infinite ease-in-out;
+    }
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.85); }
+    }
+    .elapsed-badge {
+      font-variant-numeric: tabular-nums;
+      font-weight: 700;
+      color: #93c5fd;
+    }
     .result-grid {
       display: grid;
       grid-template-columns: 300px 1fr;
@@ -208,6 +239,11 @@
         <button id="stopBtn" class="danger" disabled>Stop Generation</button>
       </div>
 
+      <div id="activeBanner" class="active-banner">
+        <div><span class="pulse"></span><strong>Video generation in progress</strong> &mdash; <span id="bannerStep">Working...</span></div>
+        <div class="elapsed-badge">Elapsed: <span id="elapsedTime">00:00</span></div>
+      </div>
+
       <div id="progressWrap" class="progress-wrap">
         <div class="bar-bg"><div id="barFill" class="bar-fill"></div></div>
         <div id="statusText" class="status-text">Idle</div>
@@ -254,7 +290,42 @@
     const scriptBox = document.getElementById("scriptBox");
 
     let pollTimer = null;
+    let elapsedTimer = null;
+    let activeStartedAtMs = null;
     let isRunning = false;
+
+    const activeBanner = document.getElementById("activeBanner");
+    const bannerStep = document.getElementById("bannerStep");
+    const elapsedTimeEl = document.getElementById("elapsedTime");
+
+    function formatElapsed(ms) {
+      const totalSec = Math.max(0, Math.floor(ms / 1000));
+      const mins = Math.floor(totalSec / 60);
+      const secs = totalSec % 60;
+      return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    }
+
+    function startElapsedTimer(startedAtMs) {
+      activeStartedAtMs = startedAtMs || Number(localStorage.getItem("from_text_started_at")) || Date.now();
+      localStorage.setItem("from_text_started_at", String(activeStartedAtMs));
+      activeBanner.classList.add("active");
+      const update = () => {
+        elapsedTimeEl.textContent = formatElapsed(Date.now() - activeStartedAtMs);
+      };
+      update();
+      if (elapsedTimer) clearInterval(elapsedTimer);
+      elapsedTimer = setInterval(update, 1000);
+    }
+
+    function stopElapsedTimer() {
+      if (elapsedTimer) {
+        clearInterval(elapsedTimer);
+        elapsedTimer = null;
+      }
+      activeStartedAtMs = null;
+      localStorage.removeItem("from_text_started_at");
+      activeBanner.classList.remove("active");
+    }
 
     function updateButtonState() {
       generateBtn.disabled = isRunning || yourTakeInput.value.trim().length === 0;
@@ -275,6 +346,13 @@
         img.src = src + "?t=" + Date.now();
         thumbs.appendChild(img);
       });
+      try {
+        localStorage.setItem("from_text_last_result", JSON.stringify({
+          video_path: st.video_path,
+          script: st.script,
+          images: st.images || []
+        }));
+      } catch (_) {}
     }
 
     async function pollJob(jobId) {
@@ -284,17 +362,57 @@
         const st = await res.json();
         barFill.style.width = (st.progress || 0) + "%";
         statusText.textContent = `[${st.step}] ${st.message || st.state}`;
+        bannerStep.textContent = `[${st.step}] ${st.message || st.state}`;
         if (st.warnings && st.warnings.length > 0) {
           warnText.textContent = "Anonymization notices: " + st.warnings.join(" | ");
         }
-        if (st.state === "done") {
+        if (st.images && st.images.length > 0) {
+          resultCard.style.display = "block";
+          if (st.script) scriptBox.textContent = st.script;
+          thumbs.innerHTML = "";
+          st.images.forEach((src) => {
+            const img = document.createElement("img");
+            img.src = src + "?t=" + Date.now();
+            thumbs.appendChild(img);
+          });
+        }
+        if (st.state === "running") {
+          const serverStartMs = st.started_at ? st.started_at * 1000 : null;
+          if (!elapsedTimer) startElapsedTimer(serverStartMs);
+        } else if (st.state === "done") {
           clearInterval(pollTimer);
+          pollTimer = null;
           isRunning = false;
+          stopElapsedTimer();
           updateButtonState();
           showResult(st);
         } else if (st.state === "error" || st.state === "stopped") {
           clearInterval(pollTimer);
+          pollTimer = null;
           isRunning = false;
+          stopElapsedTimer();
+          updateButtonState();
+        }
+      } catch (_) {}
+    }
+
+    async function pollGlobalStatus() {
+      try {
+        const res = await fetch("/status");
+        const st = await res.json();
+        if (st.state === "running") {
+          isRunning = true;
+          updateButtonState();
+          progressWrap.classList.add("active");
+          barFill.style.width = (st.progress || 0) + "%";
+          statusText.textContent = st.step || "Video generation in progress...";
+          bannerStep.textContent = st.step || "Working...";
+          if (!elapsedTimer) startElapsedTimer(st.started_at ? st.started_at * 1000 : null);
+        } else if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          isRunning = false;
+          stopElapsedTimer();
           updateButtonState();
         }
       } catch (_) {}
@@ -311,7 +429,9 @@
       progressWrap.classList.add("active");
       barFill.style.width = "3%";
       statusText.textContent = "Submitting job...";
+      bannerStep.textContent = "Submitting job...";
       warnText.textContent = "";
+      startElapsedTimer(Date.now());
 
       try {
         const res = await fetch("/generate-from-text", {
@@ -324,11 +444,14 @@
           throw new Error(data.detail || "Request failed");
         }
         const jobId = data.job_id;
+        localStorage.setItem("from_text_job_id", jobId);
+        if (pollTimer) clearInterval(pollTimer);
         pollTimer = setInterval(() => pollJob(jobId), 1500);
         await pollJob(jobId);
       } catch (err) {
         statusText.textContent = "Error: " + err.message;
         isRunning = false;
+        stopElapsedTimer();
         updateButtonState();
       }
     };
@@ -341,7 +464,49 @@
       } catch (_) {}
     };
 
-    updateButtonState();
+    async function initFromTextPage() {
+      const cached = localStorage.getItem("from_text_last_result");
+      if (cached) {
+        try { showResult(JSON.parse(cached)); } catch (_) {}
+      }
+      const savedJobId = localStorage.getItem("from_text_job_id");
+      if (savedJobId) {
+        try {
+          const res = await fetch(`/status/${savedJobId}`);
+          if (res.ok) {
+            const st = await res.json();
+            if (st.state === "running") {
+              isRunning = true;
+              progressWrap.classList.add("active");
+              updateButtonState();
+              startElapsedTimer(st.started_at ? st.started_at * 1000 : null);
+              pollTimer = setInterval(() => pollJob(savedJobId), 1500);
+              await pollJob(savedJobId);
+              return;
+            } else if (st.state === "done") {
+              showResult(st);
+            }
+          }
+        } catch (_) {}
+      }
+      // Also check global /status in case Shorts Studio is currently generating
+      try {
+        const res = await fetch("/status");
+        const st = await res.json();
+        if (st.state === "running") {
+          isRunning = true;
+          progressWrap.classList.add("active");
+          updateButtonState();
+          startElapsedTimer(st.started_at ? st.started_at * 1000 : null);
+          pollTimer = setInterval(pollGlobalStatus, 1500);
+          await pollGlobalStatus();
+          return;
+        }
+      } catch (_) {}
+      updateButtonState();
+    }
+
+    initFromTextPage();
   </script>
 </body>
 </html>
