@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import urllib.request
 import uuid
 from pathlib import Path
@@ -38,6 +39,7 @@ status_state: dict[str, Any] = {
     "state": "idle",
     "step": "Idle",
     "progress": 0,
+    "started_at": None,
     "topic": "",
     "slug": "",
     "video_path": None,
@@ -54,8 +56,9 @@ IMAGE_SIZES: dict[str, tuple[int, int]] = {
 
 
 class GenerateRequest(BaseModel):
-    topic: str
+    topic: str = ""
     context: str = ""
+    input_mode: str = "title"  # "title" | "context"
     scene_count: int = 8
     image_size: str = "fast"
 
@@ -101,11 +104,19 @@ def _set_status(
     images: list[str] | None = None,
     error: str | None = None,
 ) -> None:
+    if state == "running":
+        if status_state.get("state") != "running" or not status_state.get("started_at"):
+            started_at = time.time()
+        else:
+            started_at = status_state.get("started_at")
+    else:
+        started_at = status_state.get("started_at")
     status_state.update(
         {
             "state": state,
             "step": step,
             "progress": progress,
+            "started_at": started_at,
             "topic": topic,
             "slug": slug,
             "video_path": video_path,
@@ -130,6 +141,7 @@ def _set_job_status(job_id: str, **fields: Any) -> None:
             "step": "script",
             "message": "Starting...",
             "progress": 0,
+            "started_at": time.time(),
             "video_path": None,
             "script": None,
             "scenes": [],
@@ -256,10 +268,18 @@ def _call_ollama_script(
     keep_alive: str | int,
     extra_instruction: str = "",
 ) -> dict[str, Any]:
-    ctx_block = f"\nChannel / Style Context: {context.strip()}\n" if context.strip() else ""
+    if topic.strip():
+        subject_line = f"Write a fast-paced {scene_count}-scene YouTube Short script and YouTube upload pack about: {topic.strip()}\n"
+        ctx_block = f"\nChannel / Style Context: {context.strip()}\n" if context.strip() else ""
+    else:
+        subject_line = (
+            f"Write a fast-paced {scene_count}-scene YouTube Short script and YouTube upload pack "
+            f"expressing and unpacking the following creator thought/context:\n\"{context.strip()}\"\n"
+        )
+        ctx_block = ""
     extra_block = f"\n{extra_instruction}\n" if extra_instruction else ""
     prompt = (
-        f"Write a fast-paced {scene_count}-scene YouTube Short script and YouTube upload pack about: {topic}\n"
+        f"{subject_line}"
         f"{ctx_block}{extra_block}"
         f"Return ONLY valid JSON with two keys:\n"
         f"1. \"scenes\": an array of EXACTLY {scene_count} objects (do NOT return fewer than {scene_count}). "
@@ -1173,9 +1193,12 @@ def list_outputs() -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     if not OUTPUTS_DIR.exists():
         return items
-    for entry in sorted(OUTPUTS_DIR.iterdir()):
-        if entry.is_dir() and ((entry / "video.mp4").exists() or (entry / "scenes.json").exists()):
-            items.append(_load_project(entry.name))
+    entries = [
+        e for e in OUTPUTS_DIR.iterdir()
+        if e.is_dir() and ((e / "video.mp4").exists() or (e / "final.mp4").exists() or (e / "scenes.json").exists())
+    ]
+    for entry in sorted(entries, key=lambda p: p.stat().st_mtime, reverse=True):
+        items.append(_load_project(entry.name))
     return items
 
 
@@ -1240,18 +1263,33 @@ async def regenerate_project(slug: str, req: RegenerateRequest) -> dict[str, Any
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
-def _run_topic_generate(topic: str, context: str, scene_count: int, image_size: str) -> dict[str, Any]:
+def _run_topic_generate(
+    topic: str,
+    context: str,
+    scene_count: int,
+    image_size: str,
+    input_mode: str = "title",
+) -> dict[str, Any]:
     cancel_event.clear()
-    slug = _slugify(topic)
+    clean_topic = topic.strip()
+    clean_context = context.strip()
+    if input_mode == "context" or not clean_topic:
+        seed_text = " ".join(clean_context.split()[:7])
+        slug = _slugify(seed_text)
+    else:
+        slug = _slugify(clean_topic)
+
     out_dir = OUTPUTS_DIR / slug
     out_dir.mkdir(parents=True, exist_ok=True)
     size_key, _, _ = _resolve_image_size(image_size)
     target_scenes = _clamp_scene_count(scene_count)
 
-    _set_status("running", f"Generating {target_scenes}-scene script & YouTube pack with Ollama...", 5, topic=topic, slug=slug)
-    scenes, youtube_meta = _generate_script_with_ollama(topic, context, target_scenes)
+    display_topic = clean_topic or (" ".join(clean_context.split()[:8]) + ("..." if len(clean_context.split()) > 8 else ""))
+    _set_status("running", f"Generating {target_scenes}-scene script & YouTube pack with Ollama...", 5, topic=display_topic, slug=slug)
+    scenes, youtube_meta = _generate_script_with_ollama(clean_topic, clean_context, target_scenes)
+    effective_topic = clean_topic or youtube_meta["titles"][0].replace("#Shorts", "").strip() or display_topic
     settings = {"scene_count": len(scenes), "image_size": size_key}
-    _save_project_files(out_dir, topic, context, scenes, youtube=youtube_meta, settings=settings)
+    _save_project_files(out_dir, effective_topic, clean_context, scenes, youtube=youtube_meta, settings=settings)
 
     result = run_pipeline(scenes, slug)
     final_mp4 = out_dir / "final.mp4"
@@ -1260,8 +1298,8 @@ def _run_topic_generate(topic: str, context: str, scene_count: int, image_size: 
 
     return {
         "slug": slug,
-        "topic": topic,
-        "context": context,
+        "topic": effective_topic,
+        "context": clean_context,
         "scenes": scenes,
         "video_path": result["video_path"],
         "script": result["script"],
@@ -1288,18 +1326,23 @@ async def generate_from_text(req: GenerateFromTextRequest) -> dict[str, str]:
 
 @app.post("/generate")
 async def generate_short(req: GenerateRequest) -> dict[str, Any]:
+    mode = "context" if req.input_mode == "context" else "title"
     topic = req.topic.strip()
-    if not topic:
-        raise HTTPException(status_code=400, detail="Topic must not be empty")
+    context = req.context.strip()
+    if mode == "title" and not topic:
+        raise HTTPException(status_code=400, detail="Topic must not be empty in Title mode")
+    if mode == "context" and not context:
+        raise HTTPException(status_code=400, detail="Context must not be empty in Context mode")
     if status_state["state"] == "running":
         raise HTTPException(status_code=409, detail="A generation job is already running")
     try:
         return await asyncio.to_thread(
             _run_topic_generate,
             topic,
-            req.context,
+            context,
             req.scene_count,
             req.image_size,
+            mode,
         )
     except GenerationCancelled:
         raise HTTPException(status_code=499, detail="Generation stopped by user")

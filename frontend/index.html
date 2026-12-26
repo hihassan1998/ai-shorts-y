@@ -249,6 +249,58 @@
       cursor: pointer;
     }
     .chip:hover { border-color: var(--accent); }
+    .mode-toggle {
+      display: inline-flex;
+      gap: 0.35rem;
+      margin-top: 0.9rem;
+      padding: 0.25rem;
+      border-radius: 10px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+    }
+    .mode-toggle button {
+      padding: 0.45rem 0.9rem;
+      font-size: 0.85rem;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--muted);
+      border: none;
+    }
+    .mode-toggle button.active {
+      background: var(--accent);
+      color: #fff;
+    }
+    .active-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-top: 1rem;
+      padding: 0.75rem 1rem;
+      border-radius: 8px;
+      background: rgba(59, 130, 246, 0.12);
+      border: 1px solid rgba(59, 130, 246, 0.45);
+      font-size: 0.9rem;
+    }
+    .active-banner.active { display: flex; flex-wrap: wrap; }
+    .active-banner .pulse {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #22c55e;
+      margin-right: 0.5rem;
+      animation: pulseDot 1.2s infinite ease-in-out;
+    }
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.85); }
+    }
+    .elapsed-badge {
+      font-variant-numeric: tabular-nums;
+      font-weight: 700;
+      color: #93c5fd;
+    }
     footer.site-footer {
       border-top: 1px solid var(--border);
       padding-top: 1rem;
@@ -280,17 +332,26 @@
     <div class="card">
       <h1>Shorts Studio</h1>
       <p class="sub">Topic + Context &rarr; Ollama (5–10 scenes) &rarr; sd-cli FLUX (448&times;768 Fast / 512&times;896 HD) &rarr; per-scene edge-tts + captions &rarr; FFmpeg (Ken Burns + transitions)</p>
-      <label class="field-label" for="topic">Topic</label>
-      <div class="row" style="margin-top:0;">
+
+      <div class="mode-toggle" role="group" aria-label="Input mode">
+        <button type="button" id="modeTitleBtn" class="active">By Title</button>
+        <button type="button" id="modeContextBtn">By Context / Idea</button>
+      </div>
+
+      <div id="topicGroup">
+        <label class="field-label" for="topic">Topic</label>
         <input id="topic" type="text" placeholder="Enter a topic, e.g. why the sky is blue" />
+        <p class="hint">Write a clear question or curiosity hook in 4–10 words (e.g., <em>"why the sky is blue"</em> or <em>"what happens inside a black hole"</em>).</p>
+      </div>
+
+      <label class="field-label" for="context" id="contextLabel">Channel / Style Context (optional — saved with project for edits &amp; regeneration)</label>
+      <textarea id="context" placeholder="e.g. Fast-paced science explainer for curious viewers, vibrant cosmic colors, energetic tone"></textarea>
+      <p class="hint" id="contextHint">Set tone, audience, pacing, and visual mood (e.g., <em>"dramatic documentary, moody neon lighting, beginner-friendly"</em>) to keep scenes cohesive.</p>
+
+      <div class="row">
         <button id="generateBtn">Generate</button>
         <button id="stopBtn" class="danger" disabled>Stop Generation</button>
       </div>
-      <p class="hint">Write a clear question or curiosity hook in 4–10 words (e.g., <em>"why the sky is blue"</em> or <em>"what happens inside a black hole"</em>).</p>
-
-      <label class="field-label" for="context">Channel / Style Context (optional — saved with project for edits &amp; regeneration)</label>
-      <textarea id="context" placeholder="e.g. Fast-paced science explainer for curious viewers, vibrant cosmic colors, energetic tone"></textarea>
-      <p class="hint">Set tone, audience, pacing, and visual mood (e.g., <em>"dramatic documentary, moody neon lighting, beginner-friendly"</em>) to keep scenes cohesive.</p>
 
       <div class="options-grid">
         <div>
@@ -320,6 +381,11 @@
           <li><strong>Short narration:</strong> Keep each scene to 1 punchy sentence (~10–18 words) for tight pacing and clean captions.</li>
           <li><strong>Iterate fast:</strong> After editing text, click <em>Rebuild Voiceover &amp; Video</em> (seconds). Only click <em>Regenerate Scene N Image</em> when a single visual needs fixing.</li>
         </ul>
+      </div>
+
+      <div id="activeBanner" class="active-banner">
+        <div><span class="pulse"></span><strong>Video generation in progress</strong> &mdash; <span id="bannerStep">Working...</span></div>
+        <div class="elapsed-badge">Elapsed: <span id="elapsedTime">00:00</span></div>
       </div>
 
       <div id="progressWrap" class="progress-wrap">
@@ -423,8 +489,71 @@
     const outputsList = document.getElementById("outputsList");
 
     let pollTimer = null;
+    let elapsedTimer = null;
+    let activeStartedAtMs = null;
     let activeAbort = null;
     let currentSlug = "";
+    let inputMode = "title";
+
+    const activeBanner = document.getElementById("activeBanner");
+    const bannerStep = document.getElementById("bannerStep");
+    const elapsedTimeEl = document.getElementById("elapsedTime");
+
+    function formatElapsed(ms) {
+      const totalSec = Math.max(0, Math.floor(ms / 1000));
+      const mins = Math.floor(totalSec / 60);
+      const secs = totalSec % 60;
+      return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    }
+
+    function startElapsedTimer(startedAtMs) {
+      activeStartedAtMs = startedAtMs || Number(localStorage.getItem("studio_started_at")) || Date.now();
+      localStorage.setItem("studio_started_at", String(activeStartedAtMs));
+      activeBanner.classList.add("active");
+      const update = () => {
+        elapsedTimeEl.textContent = formatElapsed(Date.now() - activeStartedAtMs);
+      };
+      update();
+      if (elapsedTimer) clearInterval(elapsedTimer);
+      elapsedTimer = setInterval(update, 1000);
+    }
+
+    function stopElapsedTimer() {
+      if (elapsedTimer) {
+        clearInterval(elapsedTimer);
+        elapsedTimer = null;
+      }
+      activeStartedAtMs = null;
+      localStorage.removeItem("studio_started_at");
+      activeBanner.classList.remove("active");
+    }
+
+    const modeTitleBtn = document.getElementById("modeTitleBtn");
+    const modeContextBtn = document.getElementById("modeContextBtn");
+    const topicGroup = document.getElementById("topicGroup");
+    const contextLabel = document.getElementById("contextLabel");
+    const contextHint = document.getElementById("contextHint");
+
+    function setInputMode(mode) {
+      inputMode = mode;
+      const isContext = mode === "context";
+      modeTitleBtn.classList.toggle("active", !isContext);
+      modeContextBtn.classList.toggle("active", isContext);
+      topicGroup.style.display = isContext ? "none" : "block";
+      contextInput.style.minHeight = isContext ? "130px" : "64px";
+      contextLabel.textContent = isContext
+        ? "Context / Your Thought or Idea (required — no title needed)"
+        : "Channel / Style Context (optional — saved with project for edits & regeneration)";
+      contextInput.placeholder = isContext
+        ? "Paste or write your full thought, opinion, or idea... Ollama will generate a title, 8-scene script, and YouTube pack from this."
+        : "e.g. Fast-paced science explainer for curious viewers, vibrant cosmic colors, energetic tone";
+      contextHint.textContent = isContext
+        ? "Write freely in your own voice (e.g. an observation, debate, or argument). Title and YouTube metadata are generated automatically."
+        : 'Set tone, audience, pacing, and visual mood (e.g., "dramatic documentary, moody neon lighting, beginner-friendly") to keep scenes cohesive.';
+    }
+
+    modeTitleBtn.onclick = () => setInputMode("title");
+    modeContextBtn.onclick = () => setInputMode("context");
 
     function setBusy(busy) {
       generateBtn.disabled = busy;
@@ -472,6 +601,7 @@
 
     function showProject(data) {
       currentSlug = data.slug || "";
+      if (currentSlug) localStorage.setItem("studio_last_slug", currentSlug);
       if (data.topic) topicInput.value = data.topic;
       if (typeof data.context === "string") contextInput.value = data.context;
       if (data.settings) {
@@ -521,7 +651,7 @@
       };
     });
 
-    async function loadOutputs() {
+    async function loadOutputs(autoSelect = false) {
       const res = await fetch("/outputs");
       const items = await res.json();
       outputsList.innerHTML = "";
@@ -532,6 +662,11 @@
         btn.onclick = () => showProject(item);
         outputsList.appendChild(btn);
       });
+      if (autoSelect && items.length > 0) {
+        const savedSlug = localStorage.getItem("studio_last_slug");
+        const match = (savedSlug && items.find((i) => i.slug === savedSlug)) || items[0];
+        if (match) showProject(match);
+      }
     }
 
     async function pollStatus() {
@@ -540,6 +675,36 @@
         const st = await res.json();
         barFill.style.width = (st.progress || 0) + "%";
         statusText.textContent = st.step || st.state;
+        bannerStep.textContent = st.step || "Working...";
+
+        if (st.state === "running") {
+          setBusy(true);
+          progressWrap.classList.add("active");
+          const serverStartMs = st.started_at ? st.started_at * 1000 : null;
+          if (!elapsedTimer) startElapsedTimer(serverStartMs);
+          else if (serverStartMs && Math.abs(serverStartMs - activeStartedAtMs) > 2000) {
+            activeStartedAtMs = serverStartMs;
+            localStorage.setItem("studio_started_at", String(serverStartMs));
+          }
+          if (st.images && st.images.length > 0) {
+            resultCard.style.display = "block";
+            thumbs.innerHTML = "";
+            st.images.forEach((src) => {
+              const img = document.createElement("img");
+              img.src = src + "?t=" + Date.now();
+              thumbs.appendChild(img);
+            });
+          }
+        } else if (pollTimer && !activeAbort) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          setBusy(false);
+          stopElapsedTimer();
+          if (st.state === "done") {
+            if (st.slug) localStorage.setItem("studio_last_slug", st.slug);
+            await loadOutputs(true);
+          }
+        }
       } catch (_) {}
     }
 
@@ -548,7 +713,10 @@
       progressWrap.classList.add("active");
       barFill.style.width = "5%";
       statusText.textContent = "Starting...";
+      bannerStep.textContent = "Starting...";
+      startElapsedTimer(Date.now());
       activeAbort = new AbortController();
+      if (pollTimer) clearInterval(pollTimer);
       pollTimer = setInterval(pollStatus, 1500);
 
       try {
@@ -563,7 +731,7 @@
         barFill.style.width = "100%";
         statusText.textContent = "Complete";
         showProject(data);
-        await loadOutputs();
+        await loadOutputs(false);
       } catch (err) {
         if (err.name === "AbortError") {
           statusText.textContent = "Stopped by user";
@@ -572,17 +740,22 @@
         }
       } finally {
         clearInterval(pollTimer);
+        pollTimer = null;
         activeAbort = null;
         setBusy(false);
+        stopElapsedTimer();
       }
     }
 
     generateBtn.onclick = () => {
       const topic = topicInput.value.trim();
-      if (!topic) return;
+      const context = contextInput.value.trim();
+      if (inputMode === "title" && !topic) return;
+      if (inputMode === "context" && !context) return;
       runRequest("/generate", "POST", {
-        topic,
-        context: contextInput.value.trim(),
+        topic: inputMode === "title" ? topic : "",
+        context,
+        input_mode: inputMode,
         scene_count: Number(sceneCountSelect.value),
         image_size: imageSizeSelect.value,
       });
@@ -633,7 +806,25 @@
       }
     };
 
-    loadOutputs();
+    async function initStudio() {
+      await loadOutputs(true);
+      try {
+        const res = await fetch("/status");
+        const st = await res.json();
+        if (st.state === "running") {
+          progressWrap.classList.add("active");
+          barFill.style.width = (st.progress || 0) + "%";
+          statusText.textContent = st.step || "Running...";
+          bannerStep.textContent = st.step || "Working...";
+          setBusy(true);
+          startElapsedTimer(st.started_at ? st.started_at * 1000 : null);
+          if (pollTimer) clearInterval(pollTimer);
+          pollTimer = setInterval(pollStatus, 1500);
+        }
+      } catch (_) {}
+    }
+
+    initStudio();
   </script>
 </body>
 </html>
